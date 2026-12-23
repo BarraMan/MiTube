@@ -73,6 +73,8 @@ export const api = {
   track: (id) => request(`/api/tracks/${id}`),
   meta: () => request('/api/meta'),
   registerPlay: (id) => request(`/api/tracks/${id}/play`, { method: 'POST' }),
+  // Enlaces para el televisor; con la lista vacía se deja de preparar lo pendiente
+  tv: (ids, modo) => request('/api/tv/enlaces', { method: 'POST', body: { track_ids: ids, modo } }),
   playlists: listas('/api/playlists'),
   shared: listas('/api/shared-playlists'), // Listas de MiTube: solo un administrador las modifica
   admin: {

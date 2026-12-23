@@ -384,6 +384,9 @@ def test_un_solo_trabajo_progreso_prioridad_y_cancelacion(srv, admin, largos):
         while _convirtiendo(srv) and time.monotonic() < fin:
             time.sleep(0.05)
         assert _convirtiendo(srv) == []
+        # El archivo a medias se borra enseguida, pero después de que termina el proceso
+        while list((srv.base / "copias").glob("*.parcial")) and time.monotonic() < fin:
+            time.sleep(0.05)
         assert list((srv.base / "copias").glob("*.parcial")) == []
         assert srv.sql("SELECT 1 FROM tv_copies WHERE track_id = ?", (a,)) == []
         # Lo que se adelanta para después cede el turno a lo que alguien está esperando

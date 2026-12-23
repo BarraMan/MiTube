@@ -525,6 +525,25 @@ progress { accent-color: var(--accent); width: 200px; }
 .en-pantalla .ic-salir { display: block; }
 .player-shell audio { display: none; }
 
+/* ---------- Televisor ---------- */
+.btn-tv:not([data-estado=""]) { color: var(--accent); }
+.btn-tv:is([data-estado="conectando"], [data-estado="preparando"]) .onda { animation: onda 1.2s ease-in-out infinite; }
+.btn-tv .onda + .onda { animation-delay: -.4s; }
+@keyframes onda { 50% { opacity: .2; } }
+.tv-aviso {
+  position: absolute; inset: 14px 14px auto; z-index: 4; width: fit-content; margin: 0 auto; cursor: default;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 12px; padding: 8px 10px 8px 16px;
+  background: rgba(11,11,16,.86); border: 1px solid var(--line); border-radius: var(--radius); font-size: 14px; font-weight: 600;
+}
+.tv-aviso .btn-ghost { padding: 6px 12px; font-size: 13px; }
+@media (max-width: 600px) { .tv-aviso { inset: 8px 8px auto; padding: 8px 8px 8px 12px; } }
+.tv-aviso progress { -webkit-appearance: none; appearance: none; width: 110px; height: 5px; border: 0; border-radius: 99px; overflow: hidden; background: var(--bg-3); }
+.tv-aviso progress::-webkit-progress-bar { background: var(--bg-3); }
+.tv-aviso progress::-webkit-progress-value { background: var(--accent); }
+.tv-aviso progress::-moz-progress-bar { background: var(--accent); }
+.en-televisor .volume-wrap { display: flex; } /* también en el celular: sus botones no siempre mandan al televisor */
+@media (prefers-reduced-motion: reduce) { .btn-tv .onda { animation: none !important; } }
+
 /* ---------- Pantalla completa: los controles van encima del video ---------- */
 /* Doble clase: gana a las proporciones del modo cinema y del celular */
 .player-shell.en-pantalla.en-pantalla {
@@ -549,7 +568,7 @@ html:has(.player-shell.simulada) { overflow: hidden; }
 .en-pantalla .toggle[aria-checked="false"] { background: rgba(255,255,255,.3); }
 .en-pantalla .controls :focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
 @media (hover: none) and (pointer: coarse) {
-  .en-pantalla .volume-wrap { display: none; } /* el teléfono tiene sus botones */
+  body:not(.en-televisor) .en-pantalla .volume-wrap { display: none; } /* el teléfono tiene sus botones */
   .en-pantalla .btn-icon { width: 46px; height: 46px; }
   .en-pantalla .btn-play { width: 54px; height: 54px; }
   /* Más superficie para el dedo sin engrosar la barra */

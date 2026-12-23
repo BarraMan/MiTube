@@ -47,6 +47,9 @@ Abre `http://localhost:9000` en el navegador.
 | `MITUBE_MEDIA` | Carpeta de medios | `media/` del proyecto |
 | `MITUBE_RITMO_MAX_MB` | Tope de la caché del análisis de ritmo, junto a la base de datos | `256` |
 | `MITUBE_FONDO_MAX_MB` | Tope de la caché del audio para la pantalla apagada, junto a la base de datos | `512` |
+| `MITUBE_COPIAS` | Carpeta de las copias para el televisor; fuera de la de medios | `copias/` del proyecto |
+| `MITUBE_COPIAS_MAX_MB` | Tope de esas copias; al llenarse salen las que llevan más tiempo sin usarse | `10240` |
+| `MITUBE_COPIAS_PRECALENTAR` | Con `1`, prepara toda la biblioteca por adelantado | `0` |
 | `MITUBE_PROXIES_CONFIABLES` | IP o CIDR (separados por comas) del proxy o túnel que entrega el tráfico | vacío: ninguno |
 | `TMPDIR` | Temporales de las subidas; necesita espacio para el doble del archivo más grande | `/tmp` |
 
@@ -70,6 +73,18 @@ Los navegadores móviles pausan el `<video>` al ocultarse la página, pero no el
 - **Android:** con la página oculta, el tema siguiente se prepara en un segundo `<audio>` antes de que termine el actual, para no perder los controles de la pantalla bloqueada entre uno y otro.
 - **iPhone:** el sistema puede cerrar el audio de la app instalada cuando un tema termina; se cambia al siguiente una fracción de segundo antes del final.
 - **Video sin imagen:** si el dispositivo no puede mostrar un video (por ejemplo, AV1 en un iPhone sin decodificador), se escucha solo el audio y se avisa.
+
+## Transmitir al televisor
+
+El botón de transmitir aparece junto a los controles solo si el navegador encuentra dónde: **Google Cast** en Chrome (Android y computadora) y **AirPlay** en Safari (iPhone, iPad y Mac). Lo que suena sigue en el dispositivo hasta que el televisor lo tiene listo. Desde MiTube se controlan pausa, posición, volumen y cambio de tema; al dejar de transmitir, el tema queda en pausa en el mismo segundo. Con Google Cast el televisor guarda los siguientes temas que ya estén listos (hasta 20 en total) y sigue aunque el teléfono se bloquee.
+
+- **Requisitos:** HTTPS con un certificado válido y que el televisor pueda abrir la dirección de MiTube por su cuenta. Si delante hay otra capa de acceso (un inicio de sesión del proxy o del túnel), debe dejar pasar `/api/tv/`.
+- **Televisores:** los que traen Google Cast (Google TV, Android TV y algunos LG y Samsung recientes) o AirPlay (muchos LG, Samsung, Sony y Roku desde 2018 o 2019). Depende del modelo. Roku no tiene Google Cast. A un televisor sin ninguno de los dos se le puede conectar un Chromecast, un Google TV o un Apple TV.
+- **Enlaces firmados:** el televisor no tiene la sesión, así que recibe un enlace que abre un solo archivo de un solo tema, solo para leerlo. Vence a las 6 horas más la duración del tema y deja de valer al cerrar la sesión o desactivar al usuario. MiTube no lo escribe en su registro, pero un proxy o túnel puede anotarlo en el suyo.
+- **Copias compatibles:** si el original no es H.264 (hasta High 4.1) con AAC, se prepara una copia MP4 de hasta 720p y se muestra «Preparando para el televisor» con el avance. Se hace una a la vez, con prioridad baja, y se cancela si ya nadie la espera. Los originales no se modifican. Si no hay espacio o el video está dañado, se transmite el audio.
+- **Dónde quedan:** en `MITUBE_COPIAS`. La base de datos guarda rutas relativas: para mover la carpeta basta copiarla y cambiar la variable. También se puede borrar. En Docker es el volumen `copias`; sin él y con el contenedor de solo lectura, se transmiten los originales compatibles y el audio.
+- **Preparar toda la biblioteca** (`MITUBE_COPIAS_PRECALENTAR=1`) empieza por lo más escuchado y se detiene al llegar al tope. Puede ocupar el procesador durante días.
+- **Google:** el botón descarga el SDK de Google Cast al tocarlo por primera vez, no antes. AirPlay no usa código de terceros.
 
 ## Instalar como aplicación
 
@@ -140,14 +155,14 @@ python -m pytest tests/ -v --ignore tests/test_portal.py
 ADMIN_INITIAL_PASSWORD='TuClaveSegura#2026' python -m pytest tests/test_portal.py -v
 ```
 
-Cubren: listas de reproducción y su aislamiento entre usuarios, listas compartidas e importador, análisis de ritmo, audio para la pantalla apagada, archivos de la interfaz y su versión, migración desde el esquema anterior, subidas entre sistemas de archivos, almacenamiento lento o con fallas, archivos ausentes, búsqueda con 26,000 temas, una prueba por cada defensa de seguridad, registro/login/logout, espera tras 5 intentos fallidos, 403 de admin para usuarios normales, Range Requests (206/416), Content-Disposition, escape de LIKE, intentos de inyección SQL, rechazo de subida por magic bytes y protecciones del panel admin.
+Cubren: listas de reproducción y su aislamiento entre usuarios, listas compartidas e importador, análisis de ritmo, audio para la pantalla apagada, enlaces firmados y copias para el televisor, archivos de la interfaz y su versión, migración desde el esquema anterior, subidas entre sistemas de archivos, almacenamiento lento o con fallas, archivos ausentes, búsqueda con 26,000 temas, una prueba por cada defensa de seguridad, registro/login/logout, espera tras 5 intentos fallidos, 403 de admin para usuarios normales, Range Requests (206/416), Content-Disposition, escape de LIKE, intentos de inyección SQL, rechazo de subida por magic bytes y protecciones del panel admin.
 
 ## Estructura
 
 ```
 media-portal/
-├── server/            # FastAPI: main, database, security, limites, red, media_processing, listas, ritmo, fondo, estaticos, routers/
-├── static/            # index.html, css/app.css, js/ (app, player, pantalla, playlists, trackrow, admin, api, ui, pwa, visuales/), sw.js, icons/
+├── server/            # FastAPI: main, database, security, limites, red, media_processing, listas, ritmo, fondo, enlaces, copias, estaticos, routers/
+├── static/            # index.html, css/app.css, js/ (app, player, pantalla, televisor, cast, enlaces, playlists, trackrow, admin, api, ui, pwa, visuales/), sw.js, icons/
 ├── media/             # video/, audio/, covers/ (archivos con nombre UUID)
 ├── tests/             # pytest
 ├── seed.py            # admin inicial
@@ -162,6 +177,7 @@ media-portal/
 - Contraseñas con **argon2id**; política robusta validada en frontend y backend.
 - Sesiones server-side de 256 bits (SHA-256 en BD): caducan tras 24 h sin uso o 30 días en total; token nuevo en cada login (anti session-fixation). Cambiar o restablecer la contraseña cierra las demás sesiones, y suspender a un usuario las cierra todas.
 - El navegador guarda la sesión en una cookie `HttpOnly`, `SameSite=Lax` y `Secure` bajo HTTPS: JavaScript no puede leerla y el token nunca aparece en una URL. Toda petición que modifica datos con la cookie exige la cabecera `X-Requested-With: MiTube` (anti-CSRF). Los scripts usan `Authorization: Bearer` con el token que devuelve el login.
+- Enlaces para el televisor firmados con HMAC-SHA256: un archivo, solo lectura, con caducidad y ligados a la sesión que los pidió. Ninguna otra ruta los acepta y solo ellos llevan CORS.
 - Espera progresiva por cuenta e IP: tras 5 intentos fallidos, 1 minuto, y el doble con cada fallo adicional hasta 15. Quien falla desde otra IP no bloquea al titular. Un tope global por cuenta frena los ataques repartidos entre muchas IP. Una cuenta inexistente responde igual que una real.
 - 100% SQL parametrizado; la búsqueda trata `%` y `_` como texto; orden por lista blanca.
 - Autorización por rol verificada en backend en cada endpoint admin (403 real, no solo UI).

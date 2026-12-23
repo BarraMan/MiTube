@@ -9,13 +9,17 @@
 // Chrome quita los controles de la pantalla bloqueada si pasa medio segundo sin ningún
 // reproductor en la sesión: el tema anterior no se suelta hasta que suena el siguiente, que
 // ya tiene cargado el inicio.
+//
+// Con Google Cast manda `remoto` (cast.js), que se comporta como un elemento más.
 import { api, fondoListo, mediaStatus, mediaUrl } from './api.js';
 import { avisarActividad, initPantalla } from './pantalla.js';
+import { airplay, conectado, dejarTelevisor, enTelevisor, initTelevisor, remoto } from './televisor.js';
 import { esIOS, store, toast, formatTime, plural } from './ui.js';
 import { initVisuales, mostrarVisual, temaVisual } from './visuales/index.js';
 
 const MAX_SKIPPED = 25; // más ausentes seguidos: falla el almacenamiento, no los temas
 
+const MAX_SALTOS_TV = 3; // seguidos: el que falla es el televisor o la red
 const RECIENTE = 1200;  // ms: a veces el navegador pausa el video justo antes de ocultar la página
 const ESPERA_CAMBIO = 5000;
 const ANTICIPO = 30;     // segundos antes del final en que se carga el tema siguiente
@@ -49,8 +53,9 @@ const state = {
 
 let video, audio;
 let reserva;          // el <audio> que no está en turno (solo Android)
-let media;            // el elemento que manda: uno de los dos anteriores
+let media;            // el elemento que manda: uno de los anteriores o el televisor
 let coverPane, coverImg, emptyPane;
+let pintarVolumen;
 
 export function currentTrack() {
   return state.current;
@@ -108,16 +113,26 @@ export function initPlayer({ onTrackChange }) {
 
   // Volumen con memoria
   const vol = el('volume');
-  const savedVol = Number(store.get('mitube_vol') || 80);
-  vol.value = Number.isFinite(savedVol) ? savedVol : 80;
+  const guardado = () => {
+    const v = Number(store.get('mitube_vol') || 80);
+    return Number.isFinite(v) ? v : 80;
+  };
+  vol.value = guardado();
   const ponerVolumen = () => { video.volume = audio.volume = reserva.volume = vol.value / 100; };
   ponerVolumen();
   paintRange(vol);
   vol.addEventListener('input', () => {
+    if (media === remoto) { remoto.volume = vol.value / 100; paintRange(vol); return; } // el del televisor
     ponerVolumen();
     paintRange(vol);
     store.set('mitube_vol', vol.value);
   });
+
+  pintarVolumen = () => {
+    vol.value = media === remoto ? Math.round(remoto.volume * 100) : guardado();
+    paintRange(vol);
+  };
+  oir('volumechange', () => { if (media === remoto) pintarVolumen(); });
 
   // Seek
   const seek = el('seek');
@@ -148,9 +163,9 @@ export function initPlayer({ onTrackChange }) {
   oir('playing', () => { initActions(); prepararFondo(); vigilarImagen(); });
   oir('pause', onPause);
   oir('ended', () => next());
-  oir('error', onLoadError);
+  oir('error', () => { if (!airplay.preparando()) onLoadError(); }); // aún con la dirección anterior
   // Hay equipos que abren el archivo pero no pueden mostrar su imagen (AV1 o VP9 en algunos iPhone)
-  oir('loadeddata', () => { if (media === video && !video.videoWidth) sinImagen(); });
+  oir('loadeddata', () => { if (media === video && !video.videoWidth && !airplay.activo()) sinImagen(); });
   video.addEventListener('leavepictureinpicture', () => { state.salioDePip = Date.now(); });
   document.addEventListener('visibilitychange', onVisibility);
   // iPhone solo deja reproducir después sin un toque a los elementos cargados durante uno
@@ -173,6 +188,14 @@ export function initPlayer({ onTrackChange }) {
   });
   initVisuales({ mediaEl: () => audio, elementos: [audio, reserva], coverImg, layer: el('visuales'), select: el('visual-select') });
   initMediaSession();
+  initTelevisor({
+    video, audio,
+    elemento: () => media,
+    cola: () => ({ cola: colaTv(), modo: state.mode }),
+    resumen: () => ({ cola: state.queue, index: state.index, source: state.source, shuffled: state.shuffled, modo: state.mode }),
+    recargar: (segundo) => { if (state.current) loadRendition(state.current, state.mode, state.quiere, segundo); },
+    conectado: alConectar, cargado: alCargarTv, avance: avanzoTv, terminado: volverDeTv, fallo: falloTv, retomar: retomarTv,
+  });
   el('btn-next').addEventListener('click', next);
   el('btn-prev').addEventListener('click', prev);
   el('av-toggle').addEventListener('click', toggleMode);
@@ -219,7 +242,7 @@ function paintDuration() {
 
 // Eventos del elemento que manda; los del otro (al prepararse o al ceder el turno) no cuentan
 function oir(evento, fn) {
-  for (const m of [video, audio, reserva]) m.addEventListener(evento, (e) => { if (m === media) fn(e); });
+  for (const m of [video, audio, reserva, remoto]) m.addEventListener(evento, (e) => { if (m === media) fn(e); });
 }
 
 function irA(segundo) {
@@ -236,7 +259,8 @@ function reproducir() {
   const t = state.current;
   if (!t) return;
   state.quiere = true;
-  if (media.error) { loadRendition(t, state.mode, true); return; } // falló la carga: otro intento
+  if (media.error) { loadRendition(t, state.mode, true, media === remoto ? media.currentTime : 0); return; } // falló la carga: otro intento
+  if (airplay.preparando()) { paintPlayState(true); return; } // sonará al estar listo
   if (media === video && seOcultara()) { aFondo(); return; }       // se reanudó desde la pantalla bloqueada
   arrancar(media);
 }
@@ -327,6 +351,7 @@ const videoFuera = () => document.pictureInPictureElement === video || video.web
 const seOcultara = () => document.hidden && esMovil && !videoFuera();
 
 function onPause() {
+  if (airplay.preparando()) return; // se calló el tema anterior mientras llega el siguiente
   // Al terminar el tema también hay un evento de pausa, justo antes de "ended"
   if (!state.quiere || media.ended) { paintPlayState(false); return; }
   const cerroPip = Date.now() - state.salioDePip < RECIENTE;
@@ -537,9 +562,89 @@ function traspasar(destino, url, { listo, fallo }) {
   setTimeout(() => { if (destino.readyState >= 1) cambiar(); }, ESPERA_CAMBIO);
 }
 
+// ---------- Televisor ----------
+
+// El tema actual aunque el filtro lo haya sacado de la cola, y lo que sigue
+const colaTv = () => (state.current ? [state.current, ...state.queue.slice(state.index + 1)] : []);
+
+// Aquí se calla y manda el televisor
+function mandarTv() {
+  if (media === remoto) return;
+  cancelarTraspaso();
+  media = remoto;
+  state.fondo = false;
+  state.pistaFondo = null;
+  audio.loop = false;
+  for (const m of [video, audio, reserva]) m.pause();
+  pintarVolumen();
+}
+
+// Lo que sonaba aquí sigue hasta que el televisor lo tenga listo
+function alConectar() {
+  if (!state.current) return;
+  if (media === remoto) { loadRendition(state.current, state.mode, state.quiere, remoto.currentTime); return; }
+  remoto.abrir(colaTv(), state.mode, {
+    segundo: () => (media.ended ? 0 : media.currentTime), sonar: () => state.quiere, inicio: media.currentTime || 0,
+  });
+}
+
+function alCargarTv() {
+  state.skipped = 0;
+  mandarTv();
+  setPane('audio', state.current);
+  paintPlayState(state.quiere);
+  paintDuration();
+}
+
+// El televisor pasó por su cuenta a otro tema. `previsto` es el que tenía en su cola (null
+// si retrocedió): si la de aquí cambió desde entonces, se carga el que sigue ahora
+function avanzoTv(id, previsto) {
+  const siguiente = state.queue[state.index + 1]?.id;
+  let i = state.queue.findIndex((t, j) => j > state.index && t.id === id);
+  if (i < 0) i = state.queue.findIndex((t) => t.id === id);
+  if (i >= 0 && (previsto === null || previsto === siguiente)) { playIndex(i, { cargado: true }); return; }
+  if (siguiente === undefined) pausar();
+  next();
+}
+
+function retomarTv({ cola, source, shuffled, modo }, id) {
+  Object.assign(state, { source, shuffled, mode: modo, queue: cola, quiere: true });
+  mandarTv();
+  playIndex(cola.findIndex((t) => t.id === id), { cargado: true });
+  state.playCounted = true; // se contó antes de recargar la página
+}
+
+// Se dejó de transmitir: el tema queda aquí, en pausa y en el mismo segundo
+function volverDeTv(segundo) {
+  if (media !== remoto) return;
+  media = video;
+  pintarVolumen();
+  if (state.current) loadRendition(state.current, state.mode, false, segundo);
+  paintPlayState(false);
+}
+
+function falloTv(err) {
+  const t = state.current;
+  if (media !== remoto && !airplay.activo()) { // todavía sonaba aquí
+    toast(`“${t.title}” no se pudo transmitir; continúa en este dispositivo.`, true);
+    dejarTelevisor();
+    return;
+  }
+  if (err.status) {
+    toast(err.status === 401 ? 'Tu sesión terminó. Vuelve a iniciar sesión.' : 'El servidor no responde; no se pudo transmitir.', true);
+    pausar();
+    return;
+  }
+  const i = state.index + 1;
+  const sigue = i < state.queue.length && (state.skipped += 1) < MAX_SALTOS_TV;
+  toast(`“${t.title}” no se pudo transmitir${sigue ? '; se omite.' : '.'}`, true);
+  if (sigue) playIndex(i, { autoplay: state.quiere });
+  else pausar();
+}
+
 // ---------- Núcleo: carga y switch Audio/Video ----------
 
-export function playIndex(i, { autoplay = true, step = 1 } = {}) {
+export function playIndex(i, { autoplay = true, step = 1, cargado = false } = {}) {
   if (i < 0 || i >= state.queue.length) return;
   state.index = i;
   state.playCounted = false;
@@ -558,7 +663,8 @@ export function playIndex(i, { autoplay = true, step = 1 } = {}) {
   paintToggle();
 
   temaVisual(t);
-  loadRendition(t, state.mode, autoplay);
+  if (cargado) setPane('audio', t); // el televisor ya lo está reproduciendo
+  else loadRendition(t, state.mode, autoplay);
   paintTrackInfo(t);
   paintMediaSession(t);
   if (state.onTrackChange) state.onTrackChange(t);
@@ -611,9 +717,20 @@ async function onLoadError() {
   else pausar();
 }
 
-function loadRendition(track, mode, autoplay) {
+function loadRendition(track, mode, autoplay, segundo = 0) {
   const kind = mode === 'video' && track.has_video ? 'video' : 'audio';
   cancelarTraspaso();
+  if (conectado()) {
+    mandarTv();
+    state.quiere = autoplay;
+    remoto.paused = !autoplay;
+    paintPlayState(autoplay);
+    setPane('audio', track);
+    remoto.abrir(colaTv(), mode, { inicio: segundo });
+    paintDuration();
+    remoto.avisar('timeupdate'); // la barra, en el segundo en que va a empezar
+    return;
+  }
   turnar();
   // Con la página oculta el video no puede sonar: el tema empieza en el <audio> y pasa al volver
   state.fondo = kind === 'video' && seOcultara();
@@ -624,9 +741,20 @@ function loadRendition(track, mode, autoplay) {
   state.quiere = autoplay;
   state.pistaFondo = null;
   state.cuadros = null;
-  state.ultimo = 0;
+  state.ultimo = segundo;
   audio.loop = false;
-  cargar(destino, mediaUrl.stream(track.id, destino === video ? 'video' : 'audio'));
+  if (airplay.activo()) {
+    setPane(destino === video ? 'video' : 'audio', track);
+    if (!segundo) destino.pause();
+    paintPlayState(autoplay);
+    airplay.abrir(colaTv(), mode, (url) => {
+      if (media !== destino) return;
+      cargar(destino, url, segundo);
+      if (state.quiere) arrancar(destino);
+    });
+    return;
+  }
+  cargar(destino, mediaUrl.stream(track.id, destino === video ? 'video' : 'audio'), segundo);
   // Sin esperar a los metadatos: con la pantalla bloqueada el teléfono suspende la página
   // entre un tema y otro si no queda una reproducción pendiente
   if (autoplay) arrancar(destino);
@@ -642,7 +770,7 @@ function setPane(mode, track) {
   } else {
     coverPane.classList.add('hidden');
   }
-  mostrarVisual(showCover);
+  mostrarVisual(showCover && media !== remoto);
 }
 
 function fallbackCover() {
@@ -665,6 +793,7 @@ function toggleMode() {
   const prevMode = state.mode;
   state.mode = prevMode === 'video' ? 'audio' : 'video';
   paintToggle();
+  if (enTelevisor()) { loadRendition(t, state.mode, state.quiere, media.currentTime || 0); return; }
   const destino = state.mode === 'video' ? video : audio;
   if (media === destino) { // se arrepintió antes de que terminara el cambio
     cancelarTraspaso();

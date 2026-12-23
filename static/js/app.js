@@ -1,6 +1,7 @@
 // Punto de entrada: autenticación, biblioteca, filtros, búsqueda y navegación.
 import { api, ApiError } from './api.js';
 import { initPlayer, playQueue, setLibraryQueue, currentTrack } from './player.js';
+import { dejarTelevisor, retomarTelevisor } from './televisor.js';
 import { initAdmin, showAdmin } from './admin.js';
 import { initPwa } from './pwa.js';
 import { initPlaylists, openAddDialog, showPlaylists } from './playlists.js';
@@ -85,6 +86,7 @@ function bindAuth() {
       // La cookie solo la puede borrar el servidor: no fingir que la sesión se cerró
       if (!(err instanceof ApiError && err.status === 401)) { toast('No se pudo cerrar la sesión.', true); return; }
     }
+    dejarTelevisor();
     location.reload(); // detiene la reproducción y olvida los datos de esta cuenta
   });
 }
@@ -104,6 +106,7 @@ async function enterApp(user) {
   showView('app');
   await refreshMeta();
   await refreshTracks();
+  retomarTelevisor();
 }
 
 // ---------- Biblioteca / filtros ----------

@@ -47,6 +47,9 @@ Open `http://localhost:9000` in your browser.
 | `MITUBE_MEDIA` | Media folder | `media/` in the project |
 | `MITUBE_RITMO_MAX_MB` | Size cap for the rhythm analysis cache, next to the database | `256` |
 | `MITUBE_FONDO_MAX_MB` | Size cap for the screen-off audio cache, next to the database | `512` |
+| `MITUBE_COPIAS` | Folder for the TV copies; must be outside the media folder | `copias/` in the project |
+| `MITUBE_COPIAS_MAX_MB` | Size cap for those copies; when full, the least recently used ones go first | `10240` |
+| `MITUBE_COPIAS_PRECALENTAR` | With `1`, prepares the whole library in advance | `0` |
 | `MITUBE_PROXIES_CONFIABLES` | Trusted proxies: IPs or CIDRs (comma-separated) of the reverse proxy or tunnel | empty: none |
 | `TMPDIR` | Upload temporary files; needs room for twice the largest file | `/tmp` |
 
@@ -70,6 +73,18 @@ Mobile browsers pause `<video>` when the page is hidden, but not `<audio>`. When
 - **Android:** with the page hidden, the next track is prepared in a second `<audio>` before the current one ends, so the lock-screen controls are not lost in between.
 - **iPhone:** the system may close the installed app's audio when a track ends; the next one starts a fraction of a second before the end.
 - **Video without a picture:** if the device cannot show a video (for example, AV1 on an iPhone without a decoder), only the audio plays and a notice appears.
+
+## Cast to a TV
+
+The cast button appears next to the controls only if the browser finds a target: **Google Cast** in Chrome (Android and desktop) and **AirPlay** in Safari (iPhone, iPad and Mac). Whatever is playing continues on the device until the TV has it ready. MiTube controls pause, position, volume and track changes; when casting stops, the track stays paused at the same second. With Google Cast, the TV holds the next tracks that are already prepared (up to 20 in total) and keeps going even if the phone locks.
+
+- **Requirements:** HTTPS with a valid certificate, and a TV that can open MiTube's address by itself. If another access layer sits in front (a proxy or tunnel login), it must let `/api/tv/` through.
+- **TVs:** those with Google Cast (Google TV, Android TV and some recent LG and Samsung models) or AirPlay (many LG, Samsung, Sony and Roku models since 2018 or 2019). It depends on the model. Roku has no Google Cast. A TV with neither can use a Chromecast, a Google TV device or an Apple TV.
+- **Signed links:** the TV does not have the session, so it gets a link that opens a single file of a single track, read-only. It expires after 6 hours plus the track's length and stops working when the session is closed or the user is disabled. MiTube does not write it to its log, but a proxy or tunnel may record it in its own.
+- **Compatible copies:** if the original is not H.264 (up to High 4.1) with AAC, an MP4 copy of up to 720p is prepared while "Preparando para el televisor" (preparing for the TV) and its progress are shown. They run one at a time, at low priority, and are cancelled when nobody is waiting. Originals are never modified. If there is no room or the video is damaged, the audio is cast instead.
+- **Where they go:** in `MITUBE_COPIAS`. The database stores relative paths: to move the folder, copy it and change the variable. It can also be deleted. In Docker it is the `copias` volume; without it, and with a read-only container, compatible originals and audio still work.
+- **Preparing the whole library** (`MITUBE_COPIAS_PRECALENTAR=1`) starts with the most played tracks and stops at the cap. It can keep the CPU busy for days.
+- **Google:** the button downloads the Google Cast SDK the first time it is tapped, not before. AirPlay uses no third-party code.
 
 ## Install as an app
 
@@ -140,14 +155,14 @@ python -m pytest tests/ -v --ignore tests/test_portal.py
 ADMIN_INITIAL_PASSWORD='YourSecureKey#2026' python -m pytest tests/test_portal.py -v
 ```
 
-Coverage: playlists and their isolation between users, shared playlists and their importer, rhythm analysis, screen-off audio, interface files and their versioning, migration from the previous schema, cross-filesystem uploads, slow or failing storage, missing files, search over 26,000 tracks, one test per security defense, register/login/logout, enforced wait after 5 failed attempts, 403 admin endpoints for regular users, Range Requests (206/416), Content-Disposition, LIKE escaping, SQL-injection attempts, magic-byte upload rejection, and admin-panel protections.
+Coverage: playlists and their isolation between users, shared playlists and their importer, rhythm analysis, screen-off audio, signed links and TV copies, interface files and their versioning, migration from the previous schema, cross-filesystem uploads, slow or failing storage, missing files, search over 26,000 tracks, one test per security defense, register/login/logout, enforced wait after 5 failed attempts, 403 admin endpoints for regular users, Range Requests (206/416), Content-Disposition, LIKE escaping, SQL-injection attempts, magic-byte upload rejection, and admin-panel protections.
 
 ## Structure
 
 ```
 media-portal/
-├── server/            # FastAPI: main, database, security, limites, red, media_processing, listas, ritmo, fondo, estaticos, routers/
-├── static/            # index.html, css/app.css, js/ (app, player, pantalla, playlists, trackrow, admin, api, ui, pwa, visuales/), sw.js, icons/
+├── server/            # FastAPI: main, database, security, limites, red, media_processing, listas, ritmo, fondo, enlaces, copias, estaticos, routers/
+├── static/            # index.html, css/app.css, js/ (app, player, pantalla, televisor, cast, enlaces, playlists, trackrow, admin, api, ui, pwa, visuales/), sw.js, icons/
 ├── media/             # video/, audio/, covers/ (UUID-named files)
 ├── tests/             # pytest
 ├── seed.py            # initial admin
@@ -162,6 +177,7 @@ media-portal/
 - Passwords hashed with **argon2id**; strong policy validated in both frontend and backend.
 - Server-side 256-bit sessions (SHA-256 stored in DB): they expire after 24 h idle or 30 days in total; fresh token on every login (anti session-fixation). Changing or resetting a password closes the other sessions, and suspending a user closes all of them.
 - The browser keeps the session in an `HttpOnly`, `SameSite=Lax` cookie (`Secure` under HTTPS): JavaScript cannot read it and the token never appears in a URL. Any cookie-authenticated request that modifies data requires the `X-Requested-With: MiTube` header (anti-CSRF). Scripts use `Authorization: Bearer` with the token returned by login.
+- TV links signed with HMAC-SHA256: one file, read-only, with an expiry and tied to the session that requested them. No other route accepts them, and only they carry CORS headers.
 - Progressive wait per account and IP: 1 minute after 5 failed attempts, doubling with each further failure up to 15. Failures from another IP do not lock out the owner. A global per-account cap slows down attacks spread across many IPs. A nonexistent account responds exactly like a real one.
 - 100% parameterized SQL; search treats `%` and `_` as plain text; sort order via whitelist.
 - Role-based authorization enforced in the backend on every admin endpoint (real 403, not just UI).
