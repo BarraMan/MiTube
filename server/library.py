@@ -17,7 +17,7 @@ import logging
 import sqlite3
 from pathlib import Path
 
-from .database import execute, minusculas, q1
+from .database import execute, minusculas, q1, transaccion
 from .media_processing import (
     borrar_medio, duration_of, extract_audio, extract_cover_from_video, has_video_stream,
     rel_media, safe_media_path, sha256_of, store_upload,
@@ -52,6 +52,16 @@ def get_or_create_album(title: str, artist_id: int, year: int | None) -> int | N
         "INSERT INTO albums (title, artist_id, year) VALUES (?,?,?)", (title, artist_id, year))
 
 
+def borrar_huerfanos(artist_id: int, album_id: int | None) -> None:
+    """Tras borrar un tema: quita su álbum y su artista si ya no tienen ningún otro.
+    Se llama dentro de la transacción que borra el tema."""
+    execute("DELETE FROM albums WHERE (id = ? OR artist_id = ?) "
+            "AND NOT EXISTS (SELECT 1 FROM tracks WHERE album_id = albums.id)", (album_id, artist_id))
+    execute("DELETE FROM artists WHERE id = ? "
+            "AND NOT EXISTS (SELECT 1 FROM tracks WHERE artist_id = artists.id) "
+            "AND NOT EXISTS (SELECT 1 FROM albums WHERE artist_id = artists.id)", (artist_id,))
+
+
 def _tema_por_titulo(title: str, artist_id: int | None = None):
     """Título insensible a mayúsculas (también Ñ/ñ, Á/á), sensible a acentos."""
     filtro, params = (" AND artist_id = ?", (artist_id,)) if artist_id else ("", ())
@@ -76,9 +86,15 @@ def _find_song(title: str, artist_id: int, artist_name: str):
     return _tema_por_titulo(title, unknown["id"]) if unknown else None
 
 
-def _fill_missing_metadata(track, artist_id: int, album: str, year: int | None,
+def _fill_missing_metadata(track, artist: str, album: str, year: int | None,
                            genre_id: int | None, incoming_has_artist: bool) -> None:
     """Completa metadatos vacíos del tema existente sin pisar los ya asignados."""
+    with transaccion():  # el artista pudo borrarse mientras se procesaba el archivo
+        _completar(track, get_or_create_artist(artist), album, year, genre_id, incoming_has_artist)
+
+
+def _completar(track, artist_id: int, album: str, year: int | None,
+               genre_id: int | None, incoming_has_artist: bool) -> None:
     updates, params = [], []
     if incoming_has_artist and track["artist_id"] != artist_id:
         existing_artist = q1("SELECT name FROM artists WHERE id = ?", (track["artist_id"],))
@@ -151,7 +167,7 @@ def _ingest(tmp: Path, ext: str, info: dict, guardados: list[Path], *, title: st
             params.append(existing["id"])
             execute(f"UPDATE tracks SET {', '.join(sets)} WHERE id = ?", tuple(params))
             guardados.clear()  # ya pertenecen al tema
-            _fill_missing_metadata(existing, artist_id, album, year, genre_id, incoming_has_artist)
+            _fill_missing_metadata(existing, artist, album, year, genre_id, incoming_has_artist)
             log.info("Video adjuntado al tema id=%s (%s)", existing["id"], title)
             return existing["id"], VIDEO_ATTACHED
         # Llega audio
@@ -168,7 +184,7 @@ def _ingest(tmp: Path, ext: str, info: dict, guardados: list[Path], *, title: st
             borrar_medio(safe_media_path(existing["audio_path"]))
         except ValueError:
             log.error("Ruta insegura al reemplazar audio del track=%s", existing["id"])
-        _fill_missing_metadata(existing, artist_id, album, year, genre_id, incoming_has_artist)
+        _fill_missing_metadata(existing, artist, album, year, genre_id, incoming_has_artist)
         log.info("Audio original reemplazó al extraído en track id=%s (%s)", existing["id"], title)
         return existing["id"], AUDIO_UPGRADED
 
@@ -197,12 +213,14 @@ def _ingest(tmp: Path, ext: str, info: dict, guardados: list[Path], *, title: st
     if cover_tmp is not None and cover_ext:
         cover_path = rel_media(guardar(cover_tmp, cover_ext, "cover"))
 
-    album_id = get_or_create_album(album, artist_id, year)
-    tid = execute(
-        """INSERT INTO tracks (title, artist_id, album_id, genre_id, year, duration_seconds,
-           video_path, audio_path, cover_path, file_hash_sha256, video_hash_sha256, audio_extracted)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (title, artist_id, album_id, genre_id, year, duration,
-         video_path, audio_path, cover_path, file_hash, video_hash, audio_extracted),
-    )
+    with transaccion():  # el artista pudo borrarse mientras se procesaba el archivo
+        artist_id = get_or_create_artist(artist)
+        album_id = get_or_create_album(album, artist_id, year)
+        tid = execute(
+            """INSERT INTO tracks (title, artist_id, album_id, genre_id, year, duration_seconds,
+               video_path, audio_path, cover_path, file_hash_sha256, video_hash_sha256, audio_extracted)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (title, artist_id, album_id, genre_id, year, duration,
+             video_path, audio_path, cover_path, file_hash, video_hash, audio_extracted),
+        )
     return tid, CREATED

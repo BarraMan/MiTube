@@ -1,6 +1,8 @@
 // Reproductor: switch Audio/Video en tiempo real, cola, autoplay, modo cinema.
-import { api, mediaUrl } from './api.js';
+import { api, mediaStatus, mediaUrl } from './api.js';
 import { store, toast, formatTime } from './ui.js';
+
+const MAX_SKIPPED = 25; // más ausentes seguidos: falla el almacenamiento, no los temas
 
 const el = (id) => document.getElementById(id);
 
@@ -14,6 +16,8 @@ const state = {
   playCounted: false,
   switching: false,
   lastToggle: 0,
+  fallbackFrom: null, // modo elegido por el usuario mientras suena la otra modalidad
+  skipped: 0,         // temas omitidos seguidos por falta de archivo
 };
 
 let media, coverPane, coverImg, emptyPane;
@@ -104,8 +108,9 @@ export function initPlayer({ onTrackChange }) {
   media.addEventListener('play', () => paintPlayState(true));
   media.addEventListener('pause', () => paintPlayState(false));
   media.addEventListener('ended', () => next());
-  media.addEventListener('error', () => {
-    if (state.index >= 0 && !state.switching) toast('No se pudo cargar el archivo multimedia.', true);
+  media.addEventListener('error', () => { if (!state.switching) onLoadError(); });
+  coverImg.addEventListener('error', () => {
+    if (!coverImg.src.startsWith('data:')) coverImg.src = fallbackCover();
   });
 
   el('btn-play').addEventListener('click', togglePlay);
@@ -171,10 +176,15 @@ function onFullscreenChange() {
 
 // ---------- Núcleo: carga y switch Audio/Video ----------
 
-export function playIndex(i, { autoplay = true } = {}) {
+export function playIndex(i, { autoplay = true, step = 1 } = {}) {
   if (i < 0 || i >= state.queue.length) return;
   state.index = i;
   state.playCounted = false;
+  state.step = step;
+  state.triedOther = false;
+  state.autoplay = autoplay;
+  if (state.fallbackFrom) state.mode = state.fallbackFrom;
+  state.fallbackFrom = null;
   const t = state.queue[i];
   state.current = t;
   emptyPane.classList.add('hidden');
@@ -195,12 +205,51 @@ export function playIndex(i, { autoplay = true } = {}) {
   if (state.onTrackChange) state.onTrackChange(t);
 }
 
+// Falta un archivo: probar la otra modalidad del tema y, si tampoco está, seguir con el
+// siguiente. Ante una falla del servidor o de la red no se avanza: fallarían todos.
+async function onLoadError() {
+  const t = state.current;
+  const src = media.src;
+  if (!t) return;
+  const status = await mediaStatus(src);
+  if (state.current !== t || media.src !== src) return; // el usuario ya eligió otra cosa
+  if (status !== 404 && !(status >= 200 && status < 300)) {
+    toast(status === 401 ? 'Tu sesión terminó. Vuelve a iniciar sesión.'
+      : 'El servidor no responde; no se pudo reproducir el tema.', true);
+    paintPlayState(false);
+    return;
+  }
+  if (t.has_video && !state.triedOther) {
+    state.triedOther = true;
+    state.fallbackFrom = state.mode;
+    state.mode = state.mode === 'video' ? 'audio' : 'video';
+    el('av-toggle').setAttribute('aria-checked', state.mode === 'video' ? 'true' : 'false');
+    loadRendition(t, state.mode, 0, state.autoplay);
+    return;
+  }
+  const back = state.step < 0 && state.index > 0;
+  const i = state.index + (back ? -1 : 1);
+  state.skipped += 1;
+  if (state.skipped >= MAX_SKIPPED) {
+    state.skipped = 0;
+    toast('Faltan demasiados archivos seguidos; revisa el almacenamiento.', true);
+    paintPlayState(false);
+    return;
+  }
+  const more = i < state.queue.length;
+  toast(`“${t.title}” no está disponible${more ? '; se omite.' : '.'}`, true);
+  if (more) playIndex(i, { step: back ? -1 : 1, autoplay: state.autoplay });
+  else paintPlayState(false);
+}
+
 function loadRendition(track, mode, startAt, autoplay) {
   const kind = mode === 'video' && track.has_video ? 'video' : 'audio';
   media.src = mediaUrl.stream(track.id, kind);
   media.load();
-  const onMeta = () => {
+  if (state.onMeta) media.removeEventListener('loadedmetadata', state.onMeta); // de una carga fallida
+  const onMeta = state.onMeta = () => {
     media.removeEventListener('loadedmetadata', onMeta);
+    state.skipped = 0;
     if (startAt > 0) restorePosition(startAt);
     if (autoplay) media.play().catch(() => { /* autoplay bloqueado hasta interacción */ });
   };
@@ -244,6 +293,7 @@ function toggleMode() {
   const now = Date.now();
   if (now - state.lastToggle < 300 || state.switching) return;
   state.lastToggle = now;
+  state.fallbackFrom = null;
   state.switching = true;
 
   const prevMode = state.mode;
@@ -273,13 +323,13 @@ function toggleMode() {
     el('av-toggle').setAttribute('aria-checked', prevMode === 'video' ? 'true' : 'false');
     media.src = mediaUrl.stream(t.id, prevMode === 'video' ? 'video' : 'audio');
     media.load();
-    const back = () => {
+    const back = state.onMeta = () => {
       media.removeEventListener('loadedmetadata', back);
       restorePosition(pos);
       if (wasPlaying) media.play().catch(() => { /* requiere interacción */ });
-      state.switching = false;
     };
     media.addEventListener('loadedmetadata', back);
+    state.switching = false; // si tampoco carga el anterior, lo resuelve onLoadError
     setPane(prevMode, t);
   };
   media.addEventListener('loadedmetadata', onMeta);
@@ -299,7 +349,7 @@ function next() {
 function prev() {
   if (!state.queue.length) return;
   if (media.currentTime > 3) { media.currentTime = 0; return; }
-  playIndex(Math.max(0, state.index - 1));
+  playIndex(Math.max(0, state.index - 1), { step: -1 });
 }
 
 function maybeCountPlay() {

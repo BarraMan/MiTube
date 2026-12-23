@@ -92,3 +92,11 @@ export const mediaUrl = {
   download: (id, kind) => `/api/download/${id}/${kind}`,
   cover: (id) => `/api/cover/${id}`,
 };
+
+// Estado HTTP de un archivo pidiendo un solo byte; 0 si no hay conexión
+export async function mediaStatus(url) {
+  try {
+    const res = await fetch(url, { headers: { Range: 'bytes=0-0' } });
+    return res.status;
+  } catch { return 0; }
+}

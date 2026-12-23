@@ -1,5 +1,5 @@
 // Fila de un tema y su menú de opciones; la comparten la biblioteca y las listas.
-import { mediaUrl } from './api.js';
+import { mediaStatus, mediaUrl } from './api.js';
 import { closeDropdowns, elFrom, formatTime, svgIcon, toast } from './ui.js';
 
 let onAddToPlaylist = () => {};
@@ -8,7 +8,11 @@ export function initTrackRows(opts) {
   onAddToPlaylist = opts.onAddToPlaylist;
 }
 
-function triggerDownload(id, kind) {
+async function triggerDownload(id, kind) {
+  if (await mediaStatus(mediaUrl.stream(id, kind)) === 404) {
+    toast('El archivo de este tema ya no está disponible.', true);
+    return;
+  }
   const a = document.createElement('a');
   a.href = mediaUrl.download(id, kind);
   a.download = '';
@@ -51,6 +55,7 @@ export function trackRow(t, { onPlay, extra = [] }) {
     const img = document.createElement('img');
     img.loading = 'lazy';
     img.alt = '';
+    img.addEventListener('error', () => { thumb.textContent = '♪'; });
     img.src = mediaUrl.cover(t.id);
     thumb.appendChild(img);
   } else {

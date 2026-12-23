@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
 from ..database import q1
-from ..media_processing import safe_media_path
+from ..media_processing import reintentar, safe_media_path
 from ..security import current_user
 
 log = logging.getLogger("portal.stream")
@@ -23,6 +23,15 @@ MIME = {".mp4": "video/mp4", ".m4a": "audio/mp4", ".mp3": "audio/mpeg",
         ".png": "image/png", ".webp": "image/webp"}
 
 RANGE_RE = re.compile(r"bytes=([0-9]{0,18})-([0-9]{0,18})")
+
+
+def _existe(path: Path) -> bool:
+    """Distingue "no está" (404) de "el almacenamiento no responde" (503)."""
+    try:
+        return reintentar(path.is_file)
+    except OSError:
+        log.exception("El almacenamiento no respondió para %s", path)
+        raise HTTPException(503, "El almacenamiento no responde. Intenta de nuevo.", headers={"Retry-After": "10"})
 
 
 def _resolve_track_file(track_id: int, kind: str) -> tuple[Path, dict]:
@@ -39,15 +48,15 @@ def _resolve_track_file(track_id: int, kind: str) -> tuple[Path, dict]:
     except ValueError:
         log.error("Ruta insegura en BD para track=%s", track_id)
         raise HTTPException(404, "Archivo no disponible.")
-    if not path.is_file():
-        log.error("Archivo faltante en disco: %s", path)
-        raise HTTPException(404, "Archivo no disponible.")
+    if not _existe(path):
+        log.warning("Archivo faltante en disco: %s", path)
+        raise HTTPException(404, "El archivo de este tema ya no está en el almacenamiento.")
     return path, dict(row)
 
 
 def _file_iter(path: Path, start: int, end: int):
     """Genera chunks del rango [start, end] sin cargar el archivo en memoria."""
-    with open(path, "rb") as f:
+    with reintentar(lambda: open(path, "rb")) as f:
         f.seek(start)
         remaining = end - start + 1
         while remaining > 0:
@@ -131,7 +140,7 @@ def cover(track_id: int, user=Depends(current_user)):
         path = safe_media_path(row["cover_path"])
     except ValueError:
         raise HTTPException(404, "Sin portada.")
-    if not path.is_file():
+    if not _existe(path):
         raise HTTPException(404, "Sin portada.")
     return FileResponse(path, media_type=MIME.get(path.suffix.lower(), "image/jpeg"),
                         headers={"Cache-Control": "private, max-age=86400"})

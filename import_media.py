@@ -134,7 +134,11 @@ def main() -> None:
 
     stats: dict[str, int] = {}
     for path in files:
-        result = import_file(path, genre_id)
+        try:
+            result = import_file(path, genre_id)
+        except OSError as e:  # se informa y sigue con los demás; basta volver a ejecutar
+            print(f"  {path.name}: {e}", file=sys.stderr)
+            result = "error de almacenamiento (vuelve a intentarlo)"
         stats[result] = stats.get(result, 0) + 1
         print(f"  {path.name}: {result}")
 

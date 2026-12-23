@@ -90,7 +90,7 @@ python -m pytest tests/ -v --ignore tests/test_portal.py
 ADMIN_INITIAL_PASSWORD='TuClaveSegura#2026' python -m pytest tests/test_portal.py -v
 ```
 
-Cubren: listas de reproducción y su aislamiento entre usuarios, migración desde el esquema anterior, subidas entre sistemas de archivos, búsqueda con 26,000 temas, una prueba por cada defensa de seguridad, registro/login/logout, espera tras 5 intentos fallidos, 403 de admin para usuarios normales, Range Requests (206/416), Content-Disposition, escape de LIKE, intentos de inyección SQL, rechazo de subida por magic bytes y protecciones del panel admin.
+Cubren: listas de reproducción y su aislamiento entre usuarios, migración desde el esquema anterior, subidas entre sistemas de archivos, almacenamiento lento o con fallas, archivos ausentes, búsqueda con 26,000 temas, una prueba por cada defensa de seguridad, registro/login/logout, espera tras 5 intentos fallidos, 403 de admin para usuarios normales, Range Requests (206/416), Content-Disposition, escape de LIKE, intentos de inyección SQL, rechazo de subida por magic bytes y protecciones del panel admin.
 
 ## Estructura
 
@@ -134,6 +134,9 @@ docker compose up -d --build
 ```
 
 - La BD persiste en `./data/portal.db` (variable `MITUBE_DB`) y la biblioteca en `./media` — puedes montar ahí un NFS de tu NAS.
+- Si el almacenamiento es CIFS y aparecen errores `Stale file handle`, móntalo con `noserverino`. El portal reintenta esas operaciones y, si persisten, responde 503 «error de almacenamiento» en lugar de rechazar el archivo como inválido.
+- Si falta el archivo de un tema, la API responde 404 y el reproductor prueba la otra modalidad (audio o video); si tampoco está, avisa y pasa al siguiente. Tras 25 ausentes seguidos se detiene.
+- Al borrar el último tema de un artista o de un álbum desde el panel admin, también se quitan ese artista y ese álbum.
 - FFmpeg va fijado dentro de la imagen; no hay dependencias del host.
 - El contenedor corre como usuario sin privilegios, sin capacidades de Linux y con el sistema de archivos en solo lectura; solo escribe en `/data`, `/app/media` y `/tmp`. Expone el puerto **9000**.
 - Si publicas el portal con Cloudflare Tunnel u otro proxy, define `MITUBE_PROXIES_CONFIABLES` con la IP desde la que llega al contenedor. Sin ella, todos los visitantes comparten los límites de una sola IP. El valor en uso aparece en el log al arrancar; las cabeceras `CF-Connecting-IP` y `X-Forwarded-For` de cualquier otro origen se ignoran.

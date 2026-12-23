@@ -11,11 +11,12 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as ErrorHTTP
 
 from ..database import execute, get_setting, q, q1, set_setting, transaccion
 from ..library import (
     AUDIO_UPGRADED, CREATED, DUP_FILE, DUP_MODALITY, VIDEO_ATTACHED,
-    get_or_create_album, get_or_create_artist, ingest,
+    borrar_huerfanos, get_or_create_album, get_or_create_artist, ingest,
 )
 from ..media_processing import (
     ALLOWED_IMAGE_EXT, ALLOWED_MEDIA_EXT, MAX_COVER_BYTES, MAX_UPLOAD_BYTES,
@@ -39,6 +40,12 @@ def _exigir_espacio(bytes_subida: int) -> None:
         raise HTTPException(413, "No hay espacio suficiente en el servidor para esta subida.")
 
 
+def _error_almacenamiento(e: OSError) -> HTTPException:
+    log.error("Falló el almacenamiento durante una subida", exc_info=e)
+    return HTTPException(503, "El almacenamiento no respondió bien y el archivo no se guardó. "
+                              "No es un problema del archivo: intenta de nuevo.", headers={"Retry-After": "10"})
+
+
 class RutaAdmin(APIRoute):
     """Verifica sesión y rol ANTES de leer el cuerpo. FastAPI recibe los archivos
     (y los escribe a disco) antes de evaluar las dependencias, así que sin esto
@@ -51,7 +58,13 @@ class RutaAdmin(APIRoute):
             await run_in_threadpool(lambda: admin_user(current_user(request)))
             if request.method == "POST" and self.path.endswith("/tracks"):
                 await run_in_threadpool(_exigir_espacio, int(request.headers.get("content-length", 0)))
-            return await original(request)
+            try:
+                return await original(request)
+            except ErrorHTTP as e:
+                # FastAPI convierte en 400 cualquier fallo al recibir el cuerpo, también los de disco
+                if isinstance(e.__cause__, OSError):
+                    raise _error_almacenamiento(e.__cause__) from e
+                raise
 
         return verificada
 
@@ -259,6 +272,8 @@ def _procesar_subida(media: UploadFile, cover: UploadFile | None, admin_id: int,
             AUDIO_UPGRADED: "Audio original reemplazó al extraído del video.",
         }
         return {"id": tid, "result": result, "message": mensajes.get(result, result)}
+    except OSError as e:
+        raise _error_almacenamiento(e) from e
     finally:
         for p in (tmp, ctmp):
             if p is not None:
@@ -298,19 +313,22 @@ def edit_track(track_id: int, data: TrackEdit, admin=Depends(admin_user)):
         raise HTTPException(404, "Tema no encontrado.")
     if data.genre_id and q1("SELECT id FROM genres WHERE id = ?", (data.genre_id,)) is None:
         raise HTTPException(400, "Género inexistente.")
-    artist_id = get_or_create_artist(data.artist)
-    album_id = get_or_create_album(data.album, artist_id, data.year)
-    execute("UPDATE tracks SET title=?, artist_id=?, album_id=?, genre_id=?, year=? WHERE id=?",
-            (data.title.strip(), artist_id, album_id, data.genre_id, data.year, track_id))
+    with transaccion():
+        artist_id = get_or_create_artist(data.artist)
+        album_id = get_or_create_album(data.album, artist_id, data.year)
+        execute("UPDATE tracks SET title=?, artist_id=?, album_id=?, genre_id=?, year=? WHERE id=?",
+                (data.title.strip(), artist_id, album_id, data.genre_id, data.year, track_id))
     return {"ok": True}
 
 
 @router.delete("/tracks/{track_id}")
 def delete_track(track_id: int, admin=Depends(admin_user)):
-    row = q1("SELECT * FROM tracks WHERE id = ?", (track_id,))
-    if row is None:
-        raise HTTPException(404, "Tema no encontrado.")
-    execute("DELETE FROM tracks WHERE id = ?", (track_id,))
+    with transaccion():
+        row = q1("SELECT * FROM tracks WHERE id = ?", (track_id,))
+        if row is None:
+            raise HTTPException(404, "Tema no encontrado.")
+        execute("DELETE FROM tracks WHERE id = ?", (track_id,))
+        borrar_huerfanos(row["artist_id"], row["album_id"])
     for col in ("video_path", "audio_path", "cover_path"):
         if row[col]:
             try:

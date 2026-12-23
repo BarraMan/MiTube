@@ -90,7 +90,7 @@ python -m pytest tests/ -v --ignore tests/test_portal.py
 ADMIN_INITIAL_PASSWORD='YourSecureKey#2026' python -m pytest tests/test_portal.py -v
 ```
 
-Coverage: playlists and their isolation between users, migration from the previous schema, cross-filesystem uploads, search over 26,000 tracks, one test per security defense, register/login/logout, enforced wait after 5 failed attempts, 403 admin endpoints for regular users, Range Requests (206/416), Content-Disposition, LIKE escaping, SQL-injection attempts, magic-byte upload rejection, and admin-panel protections.
+Coverage: playlists and their isolation between users, migration from the previous schema, cross-filesystem uploads, slow or failing storage, missing files, search over 26,000 tracks, one test per security defense, register/login/logout, enforced wait after 5 failed attempts, 403 admin endpoints for regular users, Range Requests (206/416), Content-Disposition, LIKE escaping, SQL-injection attempts, magic-byte upload rejection, and admin-panel protections.
 
 ## Structure
 
@@ -134,6 +134,9 @@ docker compose up -d --build
 ```
 
 - The DB persists in `./data/portal.db` (`MITUBE_DB` variable) and the library in `./media` — you can mount an NFS share from your NAS there.
+- If the storage is CIFS and you see `Stale file handle` errors, mount it with `noserverino`. The portal retries those operations and, if they persist, answers 503 "storage error" instead of rejecting the file as invalid.
+- If a track's file is missing, the API answers 404 and the player tries the other rendition (audio or video); if that is missing too, it says so and moves on to the next track. It stops after 25 missing tracks in a row.
+- Deleting the last track of an artist or album from the admin panel also removes that artist and album.
 - FFmpeg is pinned inside the image; no host dependencies.
 - The container runs as an unprivileged user, with no Linux capabilities and a read-only filesystem; it only writes to `/data`, `/app/media`, and `/tmp`. It exposes port **9000**.
 - If you publish the portal through Cloudflare Tunnel or another proxy, set `MITUBE_PROXIES_CONFIABLES` to the IP it reaches the container from. Without it, all visitors share the limits of a single IP. The value in use is logged at startup; `CF-Connecting-IP` and `X-Forwarded-For` headers from any other source are ignored.
