@@ -113,6 +113,19 @@ CREATE TABLE IF NOT EXISTS shared_playlist_tracks (
     PRIMARY KEY (playlist_id, track_id)
 ) WITHOUT ROWID;
 
+-- Qué recibe el televisor por cada tema (server/copias.py): el original, si es compatible, o una
+-- copia. `path` es relativa a MITUBE_COPIAS para poder mover esa carpeta sin tocar la BD.
+CREATE TABLE IF NOT EXISTS tv_copies (
+    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('video','audio')),
+    source_path TEXT NOT NULL,           -- original analizado: si cambia, se vuelve a preparar
+    status TEXT NOT NULL CHECK (status IN ('original','copia','error')),
+    path TEXT,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    used_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (track_id, kind)
+) WITHOUT ROWID;
+
 CREATE INDEX IF NOT EXISTS idx_shared_playlist_tracks_track ON shared_playlist_tracks(track_id);
 CREATE INDEX IF NOT EXISTS idx_playlists_user ON playlists(user_id);
 CREATE INDEX IF NOT EXISTS idx_playlist_tracks_track ON playlist_tracks(track_id);

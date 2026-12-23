@@ -3,12 +3,14 @@ Los endpoints reciben solo IDs; las rutas físicas provienen de la BD y se re-va
 contra el directorio media/ (defensa redundante anti path-traversal)."""
 import logging
 import re
+import time
 import unicodedata
 from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
+from starlette.requests import ClientDisconnect
 
 from .. import fondo
 from ..database import q1
@@ -19,6 +21,7 @@ log = logging.getLogger("portal.stream")
 router = APIRouter(prefix="/api", tags=["stream"])
 
 CHUNK = 128 * 1024
+REVISION = 10  # segundos entre comprobaciones del permiso durante una entrega larga
 MIME = {".mp4": "video/mp4", ".m4a": "audio/mp4", ".mp3": "audio/mpeg",
         ".flac": "audio/flac", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
         ".png": "image/png", ".webp": "image/webp"}
@@ -68,12 +71,19 @@ def _pista_de_fondo(track_id: int) -> Path | None:
     return path
 
 
-def _file_iter(path: Path, start: int, end: int):
-    """Genera chunks del rango [start, end] sin cargar el archivo en memoria."""
+def _file_iter(path: Path, start: int, end: int, vigente=None):
+    """Genera chunks del rango [start, end] sin cargar el archivo en memoria. Con
+    `vigente` comprueba cada tanto que el permiso siga en pie y, si no, corta."""
     with reintentar(lambda: open(path, "rb")) as f:
         f.seek(start)
         remaining = end - start + 1
+        revisado = time.monotonic()
         while remaining > 0:
+            if vigente and time.monotonic() - revisado > REVISION:
+                if not vigente():
+                    log.info("Se corta una transmisión: el enlace dejó de valer")
+                    raise ClientDisconnect  # el largo anunciado ya no se cumple
+                revisado = time.monotonic()
             data = f.read(min(CHUNK, remaining))
             if not data:
                 break
@@ -89,17 +99,25 @@ def stream(track_id: int, kind: str, request: Request, user=Depends(current_user
             return Response(status_code=202, headers={"Retry-After": "2", "Cache-Control": "no-store"})
     else:
         path, _ = _resolve_track_file(track_id, kind)
+    return servir(path, request, {"Cache-Control": "private, max-age=3600"})
+
+
+def servir(path: Path, request: Request, cabeceras: dict, vigente=None) -> Response:
+    """Entrega un archivo completo o el rango pedido (GET y HEAD)."""
     size = path.stat().st_size
     ctype = MIME.get(path.suffix.lower(), "application/octet-stream")
-    base_headers = {
-        "Accept-Ranges": "bytes",
-        "Cache-Control": "private, max-age=3600",
-        "X-Content-Type-Options": "nosniff",
-    }
+    base_headers = {"Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff", **cabeceras}
+
+    def responder(start: int, end: int, status: int, extra: dict) -> Response:
+        headers = {**base_headers, **extra, "Content-Length": str(end - start + 1)}
+        if request.method == "HEAD":
+            return Response(status_code=status, media_type=ctype, headers=headers)
+        return StreamingResponse(_file_iter(path, start, end, vigente), status_code=status,
+                                 media_type=ctype, headers=headers)
+
     range_header = request.headers.get("range")
     if not range_header:
-        return StreamingResponse(_file_iter(path, 0, size - 1), media_type=ctype,
-                                 headers={**base_headers, "Content-Length": str(size)})
+        return responder(0, size - 1, 200, {})
     m = RANGE_RE.fullmatch(range_header.strip())
     if not m or (m.group(1) == "" and m.group(2) == ""):
         raise HTTPException(416, "Rango malformado.", headers={"Content-Range": f"bytes */{size}"})
@@ -114,13 +132,7 @@ def stream(track_id: int, kind: str, request: Request, user=Depends(current_user
         end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
     if start >= size or start > end:
         raise HTTPException(416, "Rango fuera de límites.", headers={"Content-Range": f"bytes */{size}"})
-    headers = {
-        **base_headers,
-        "Content-Range": f"bytes {start}-{end}/{size}",
-        "Content-Length": str(end - start + 1),
-    }
-    return StreamingResponse(_file_iter(path, start, end), status_code=206,
-                             media_type=ctype, headers=headers)
+    return responder(start, end, 206, {"Content-Range": f"bytes {start}-{end}/{size}"})
 
 
 def _safe_filename(name: str, ext: str) -> tuple[str, str]:
@@ -150,8 +162,7 @@ def download(track_id: int, kind: str, user=Depends(current_user)):
     )
 
 
-@router.get("/cover/{track_id}")
-def cover(track_id: int, user=Depends(current_user)):
+def ruta_portada(track_id: int) -> Path:
     row = q1("SELECT cover_path FROM tracks WHERE id = ?", (track_id,))
     if row is None or not row["cover_path"]:
         raise HTTPException(404, "Sin portada.")
@@ -161,5 +172,11 @@ def cover(track_id: int, user=Depends(current_user)):
         raise HTTPException(404, "Sin portada.")
     if not _existe(path):
         raise HTTPException(404, "Sin portada.")
+    return path
+
+
+@router.get("/cover/{track_id}")
+def cover(track_id: int, user=Depends(current_user)):
+    path = ruta_portada(track_id)
     return FileResponse(path, media_type=MIME.get(path.suffix.lower(), "image/jpeg"),
                         headers={"Cache-Control": "private, max-age=86400"})

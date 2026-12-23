@@ -222,11 +222,15 @@ def test_migracion_desde_8caf49b_y_regreso(otro_servidor):
     def volcado():
         return {t: sorted(map(repr, s.sql(f"SELECT * FROM {t}"))) for t in tablas}
 
+    def clave():
+        return s.sql("SELECT value FROM settings WHERE key = 'clave_enlaces'")
+
     con.close()
     antes = volcado()
     r = importar(s, [lista("previa", [1])], "--probar")  # todavía sin migrar: avisa y no toca nada
     assert r.returncode == 1 and "arranca primero" in r.stderr.decode()
     s.arrancar()
+    antes["settings"] = sorted([*antes["settings"], repr(("clave_enlaces", clave()[0][0]))])
     assert volcado() == antes  # también las sesiones: nadie tiene que volver a entrar
     with s.entrar() as a:
         assert ids(a, "/api/playlists/1") == [2, 1]

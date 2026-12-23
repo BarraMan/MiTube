@@ -9,26 +9,33 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
-from . import estaticos
+from . import copias, estaticos
 from .database import init_db
+from .enlaces import SinEnlaces, ocultar
 from .limites import LimitePeticiones
 from .media_processing import MAX_COVER_BYTES, MAX_UPLOAD_BYTES, ensure_dirs
 from .red import clave_ip, ip_cliente, registrar_configuracion
-from .routers import admin, auth, playlists, shared_playlists, stream, tracks
+from .routers import admin, auth, playlists, shared_playlists, stream, tracks, tv
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
 log = logging.getLogger("portal")
+logging.getLogger("uvicorn.access").addFilter(SinEnlaces())
 
 init_db()
 ensure_dirs()
 registrar_configuracion()
+copias.iniciar()
 
 app = FastAPI(title="MiTube", docs_url=None, redoc_url=None, openapi_url=None)
 
 # Sin CORS: el portal y su API comparten origen. Los scripts usan Bearer y no lo necesitan.
+
+# Lo único de terceros: el SDK de Google Cast, que se descarga al tocar el botón de transmitir
+# (static/js/cast.js). Se limita a sus tres carpetas porque el nombre incluye la versión.
+CAST = " ".join(f"https://www.gstatic.com/{r}/" for r in ("cv/js/sender/v1", "cast/sdk/libs/sender", "eureka/clank"))
 
 # ---- Límites en memoria (por IP y ruta sensible) ----
 _peticiones = LimitePeticiones()
@@ -89,7 +96,7 @@ async def security_middleware(request: Request, call_next):
     try:
         response = await call_next(request)
     except Exception:
-        log.exception("Error no controlado en %s", path)
+        log.exception("Error no controlado en %s", ocultar(path))
         # 4xx: el proxy de despliegue reescribe los 5xx; el detalle queda solo en el log
         return JSONResponse({"detail": "Error interno del servidor."}, status_code=422)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -111,7 +118,7 @@ async def security_middleware(request: Request, call_next):
         response.headers.setdefault("Cache-Control", "no-cache")
         response.headers.setdefault(
             "Content-Security-Policy",
-            "default-src 'none'; script-src 'self'; connect-src 'self'; media-src 'self'; "
+            f"default-src 'none'; script-src 'self' {CAST}; connect-src 'self'; media-src 'self'; "
             "img-src 'self' data:; style-src 'self' https://api.fontshare.com; "
             "font-src 'self' https://cdn.fontshare.com; "
             "manifest-src 'self'; worker-src 'self'; "
@@ -125,6 +132,7 @@ app.include_router(tracks.router)
 app.include_router(playlists.router)
 app.include_router(shared_playlists.router)
 app.include_router(stream.router)
+app.include_router(tv.router)
 app.include_router(admin.router)
 
 

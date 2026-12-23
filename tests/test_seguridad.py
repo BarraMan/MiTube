@@ -251,7 +251,7 @@ def test_cabeceras(servidor):
     with servidor.cliente(Origin="https://otro.example") as c:
         r = c.get("/")
         csp = r.headers["content-security-policy"]
-        assert "script-src 'self';" in csp and "unsafe-inline" not in csp and "*" not in csp
+        assert "script-src 'self' https://www.gstatic.com/" in csp and "unsafe-inline" not in csp and "*" not in csp
         assert "access-control-allow-origin" not in r.headers
         assert c.get("/api/health").headers["cache-control"] == "no-store"
         for ruta in ("/docs", "/redoc", "/openapi.json"):

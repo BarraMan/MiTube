@@ -17,10 +17,10 @@ COPY seed.py import_media.py import_listas.py make_samples.py ./
 
 # Usuario sin privilegios + directorios de datos
 RUN useradd -r -m mitube \
-    && mkdir -p /data media/video media/audio media/covers \
-    && chown -R mitube:mitube /app/media /data
+    && mkdir -p /data copias media/video media/audio media/covers \
+    && chown -R mitube:mitube /app/media /app/copias /data
 
-# El código queda como propiedad de root: el proceso solo escribe en /data y media/
+# El código queda como propiedad de root: el proceso solo escribe en /data, media/ y copias/
 USER mitube
 
 ENV PYTHONUNBUFFERED=1 \

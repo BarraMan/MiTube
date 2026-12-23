@@ -21,6 +21,11 @@ services:
       - MITUBE_RITMO_MAX_MB=${MITUBE_RITMO_MAX_MB:-256}
       # Tope en MB del audio para la pantalla apagada (/data/fondo) / background audio cache cap in MB
       - MITUBE_FONDO_MAX_MB=${MITUBE_FONDO_MAX_MB:-512}
+      # Copias para el televisor (volumen "copias"): tope en MB y, con 1, preparar toda la
+      # biblioteca por adelantado (mucho procesador durante días)
+      # TV copies ("copias" volume): cap in MB and, with 1, convert the whole library in advance
+      - MITUBE_COPIAS_MAX_MB=${MITUBE_COPIAS_MAX_MB:-10240}
+      - MITUBE_COPIAS_PRECALENTAR=${MITUBE_COPIAS_PRECALENTAR:-0}
     volumes:
       # Base de datos persistente / persistent database
       - ./data:/data
@@ -30,6 +35,9 @@ services:
       # Temporales de las subidas (hasta 1 GB); en disco para no ocupar la RAM
       # Upload temporary files (up to 1 GB); on disk so they do not use RAM
       - temporales:/tmp
+      # Copias para el televisor; se pueden borrar o mover a otro disco (- /otro/disco:/app/copias)
+      # TV copies; safe to delete or to move to another disk
+      - copias:/app/copias
     restart: unless-stopped
     # Endurecimiento / hardening
     read_only: true
@@ -40,3 +48,4 @@ services:
 
 volumes:
   temporales:
+  copias:

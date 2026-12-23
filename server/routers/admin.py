@@ -13,6 +13,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as ErrorHTTP
 
+from .. import copias
 from ..database import execute, get_setting, q, q1, set_setting, transaccion
 from ..library import (
     AUDIO_UPGRADED, CREATED, DUP_FILE, DUP_MODALITY, VIDEO_ATTACHED,
@@ -327,8 +328,11 @@ def delete_track(track_id: int, admin=Depends(admin_user)):
         row = q1("SELECT * FROM tracks WHERE id = ?", (track_id,))
         if row is None:
             raise HTTPException(404, "Tema no encontrado.")
+        copias_tv = copias.archivos_de(track_id)
         execute("DELETE FROM tracks WHERE id = ?", (track_id,))
         borrar_huerfanos(row["artist_id"], row["album_id"])
+    for archivo in copias_tv:
+        borrar_medio(archivo)
     for col in ("video_path", "audio_path", "cover_path"):
         if row[col]:
             try:

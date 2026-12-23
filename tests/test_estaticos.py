@@ -77,7 +77,11 @@ def test_service_worker_solo_guarda_la_interfaz(web):
 
 def test_politica_de_contenido(web):
     csp = web.get("/").headers["content-security-policy"]
-    for regla in ("default-src 'none'", "script-src 'self';", "manifest-src 'self'", "worker-src 'self'"):
+    # Lo único ajeno son las tres carpetas del SDK de Google Cast
+    guiones = re.search("script-src ([^;]+);", csp)[1].split()
+    assert guiones[0] == "'self'" and len(guiones) == 4
+    assert all(re.fullmatch(r"https://www\.gstatic\.com/[a-z0-9/]+/", g) for g in guiones[1:])
+    for regla in ("default-src 'none'", "connect-src 'self';", "media-src 'self';", "manifest-src 'self'", "worker-src 'self'"):
         assert regla in csp
     assert "unsafe" not in csp
 

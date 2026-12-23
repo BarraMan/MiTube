@@ -1,5 +1,6 @@
 """Capa de base de datos SQLite: conexiones con PRAGMAs seguros y helpers parametrizados."""
 import os
+import secrets
 import sqlite3
 import threading
 import unicodedata
@@ -68,6 +69,8 @@ def init_db() -> None:
     if q1("SELECT 1 FROM settings WHERE key = 'sesiones_solo_cookie'") is None:
         conn.execute("DELETE FROM sessions")
         conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('sesiones_solo_cookie', '1')")
+    # Clave con la que se firman los enlaces para el televisor (server/enlaces.py)
+    conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('clave_enlaces', ?)", (secrets.token_hex(32),))
     conn.commit()
 
 
