@@ -4,7 +4,7 @@
 
 **Español** · [English](README.en.md)
 
-Portal responsivo de reproducción de música y video con **switch Audio/Video en tiempo real**, modo cinema, cola con autoplay, buscador global, descargas y panel de administración. Backend FastAPI + SQLite; frontend HTML/CSS/JS vanilla en modo oscuro.
+Portal responsivo de reproducción de música y video con **switch Audio/Video en tiempo real**, modo cinema, cola con autoplay, listas de reproducción privadas, buscador global, descargas y panel de administración. Backend FastAPI + SQLite; frontend HTML/CSS/JS vanilla en modo oscuro.
 
 ## Capturas
 
@@ -36,10 +36,28 @@ ADMIN_INITIAL_PASSWORD='TuClaveSegura#2026' python seed.py
 python make_samples.py
 
 # 3. Arrancar el servidor
-python -m uvicorn server.main:app --host 0.0.0.0 --port 9000
+python -m uvicorn server.main:app --host 0.0.0.0 --port 9000 --no-proxy-headers
 ```
 
 Abre `http://localhost:9000` en el navegador.
+
+| Variable | Para qué sirve | Valor por defecto |
+|---|---|---|
+| `MITUBE_DB` | Archivo de la base de datos | `portal.db` del proyecto |
+| `MITUBE_MEDIA` | Carpeta de medios | `media/` del proyecto |
+| `MITUBE_PROXIES_CONFIABLES` | IP o CIDR (separados por comas) del proxy o túnel que entrega el tráfico | vacío: ninguno |
+| `TMPDIR` | Temporales de las subidas; necesita espacio para el doble del archivo más grande | `/tmp` |
+
+## Listas de reproducción
+
+Cada usuario crea sus propias listas y nadie más puede verlas, ni siquiera un administrador desde el portal.
+
+- **Agregar:** menú de tres puntos de cada tema → "Agregar a una lista…", o el botón junto a "Descargar tema actual".
+- **Guardar la cola:** botón "Guardar la cola actual" en la pestaña **Listas**.
+- **Ordenar:** arrastra el asidero de cada tema (con mouse o con el dedo) o usa las flechas del teclado.
+- **Reproducir:** completa, en orden aleatorio o desde cualquier tema. Mientras suena una lista puedes explorar la biblioteca sin perder la cola.
+
+Límites: 100 listas por usuario y 1,000 temas por lista; un tema aparece una sola vez en cada lista. Al borrar un tema o un usuario, sus entradas en las listas se borran también.
 
 ## Importación masiva (con fusión de modalidades)
 
@@ -51,7 +69,7 @@ bash import_all.sh
 
 Recorre la carpeta recursivamente (videos primero), valida cada archivo (extensión, magic bytes, ffprobe), evita duplicados por hash SHA-256, extrae la rendition de audio de los videos y lee metadatos de las etiquetas.
 
-**Cada canción aparece UNA sola vez en la lista** aunque exista en dos archivos. La coincidencia por título+artista (insensible a mayúsculas) fusiona modalidades:
+**Cada canción aparece UNA sola vez en la lista** aunque exista en dos archivos. La coincidencia por título+artista (ignora mayúsculas, también en letras como Ñ o Á, pero distingue acentos) fusiona modalidades:
 
 | Situación | Resultado |
 |---|---|
@@ -64,20 +82,22 @@ Si tu biblioteca son videos de los que tú mismo extraes el audio, basta con imp
 
 ## Pruebas
 
-Con el servidor corriendo:
-
 ```bash
-ADMIN_INITIAL_PASSWORD='TuClaveSegura#2026' python -m pytest tests/ -v
+pip install -r requirements-dev.txt
+# Estas arrancan su propio servidor con datos desechables:
+python -m pytest tests/ -v --ignore tests/test_portal.py
+# Esta usa un servidor ya arrancado, con el contenido de make_samples.py:
+ADMIN_INITIAL_PASSWORD='TuClaveSegura#2026' python -m pytest tests/test_portal.py -v
 ```
 
-Cubren: registro/login/logout, bloqueo tras 5 intentos fallidos, 403 de admin para usuarios normales, Range Requests (206/416), Content-Disposition, escape de LIKE, intentos de inyección SQL, rechazo de subida por magic bytes y protecciones del panel admin.
+Cubren: listas de reproducción y su aislamiento entre usuarios, migración desde el esquema anterior, subidas entre sistemas de archivos, búsqueda con 26,000 temas, una prueba por cada defensa de seguridad, registro/login/logout, espera tras 5 intentos fallidos, 403 de admin para usuarios normales, Range Requests (206/416), Content-Disposition, escape de LIKE, intentos de inyección SQL, rechazo de subida por magic bytes y protecciones del panel admin.
 
 ## Estructura
 
 ```
 media-portal/
-├── server/            # FastAPI: main, database, security, media_processing, routers/
-├── static/            # index.html, css/app.css, js/ (app, player, admin, api, ui)
+├── server/            # FastAPI: main, database, security, limites, red, media_processing, routers/
+├── static/            # index.html, css/app.css, js/ (app, player, playlists, trackrow, admin, api, ui)
 ├── media/             # video/, audio/, covers/ (archivos con nombre UUID)
 ├── tests/             # pytest
 ├── seed.py            # admin inicial
@@ -89,14 +109,15 @@ media-portal/
 ## Seguridad implementada
 
 - Contraseñas con **argon2id**; política robusta validada en frontend y backend.
-- Sesiones server-side de 256 bits (SHA-256 en BD), expiración deslizante de 24 h, token nuevo en cada login (anti session-fixation), invalidación en logout y al suspender usuarios.
-- Bloqueo de cuenta 15 min tras 5 intentos fallidos; mensajes de error genéricos.
-- 100% SQL parametrizado; `LIKE` con escape de `%`/`_`; orden por lista blanca.
+- Sesiones server-side de 256 bits (SHA-256 en BD): caducan tras 24 h sin uso o 30 días en total; token nuevo en cada login (anti session-fixation). Cambiar o restablecer la contraseña cierra las demás sesiones, y suspender a un usuario las cierra todas.
+- El navegador guarda la sesión en una cookie `HttpOnly`, `SameSite=Lax` y `Secure` bajo HTTPS: JavaScript no puede leerla y el token nunca aparece en una URL. Toda petición que modifica datos con la cookie exige la cabecera `X-Requested-With: MiTube` (anti-CSRF). Los scripts usan `Authorization: Bearer` con el token que devuelve el login.
+- Espera progresiva por cuenta e IP: tras 5 intentos fallidos, 1 minuto, y el doble con cada fallo adicional hasta 15. Quien falla desde otra IP no bloquea al titular. Un tope global por cuenta frena los ataques repartidos entre muchas IP. Una cuenta inexistente responde igual que una real.
+- 100% SQL parametrizado; la búsqueda trata `%` y `_` como texto; orden por lista blanca.
 - Autorización por rol verificada en backend en cada endpoint admin (403 real, no solo UI).
-- **Registro público activable/desactivable** desde el panel admin (pestaña Usuarios): al desactivarlo, la pantalla de acceso oculta "Crear cuenta" y el backend rechaza los registros con 403; los administradores siguen creando cuentas desde el panel. Persistido en la tabla `settings`.
-- Subidas: lista blanca de extensiones + **magic bytes** + validación ffprobe + renombrado UUID + límite de tamaño + hash anti-duplicados. FFmpeg siempre con lista de argumentos (nunca `shell=True`).
+- **Registro público activable/desactivable** desde el panel admin (pestaña Usuarios): al desactivarlo, la pantalla de acceso oculta "Crear cuenta" y el backend rechaza los registros con 403; los administradores siguen creando cuentas desde el panel. Las instalaciones nuevas nacen con el registro cerrado; al actualizar se respeta el valor guardado. Persistido en la tabla `settings`.
+- Subidas: sesión y rol verificados **antes** de leer el cuerpo, tamaño contado aunque no venga `Content-Length`, lista blanca de extensiones + **magic bytes** + validación ffprobe + renombrado UUID + límite de tamaño + hash anti-duplicados. FFmpeg siempre con lista de argumentos (nunca `shell=True`), limitado en formatos, protocolos, memoria, tiempo y tamaño de salida.
 - Anti path-traversal redundante: el cliente solo envía IDs; las rutas de BD se re-validan contra `media/` con `Path.resolve()`.
-- Rate limiting en login/registro/descargas; cabeceras `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` y CSP en HTML.
+- Rate limiting en login/registro/descargas y tope de 256 KB para el resto de las peticiones; cabeceras `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` y CSP en HTML.
 - Frontend sin `innerHTML` con datos (solo `textContent`/`createElement`); errores amigables con el detalle técnico solo en el log del servidor.
 
 ## Docker
@@ -114,8 +135,18 @@ docker compose up -d --build
 
 - La BD persiste en `./data/portal.db` (variable `MITUBE_DB`) y la biblioteca en `./media` — puedes montar ahí un NFS de tu NAS.
 - FFmpeg va fijado dentro de la imagen; no hay dependencias del host.
-- El contenedor corre como usuario sin privilegios y expone el puerto **9000**.
+- El contenedor corre como usuario sin privilegios, sin capacidades de Linux y con el sistema de archivos en solo lectura; solo escribe en `/data`, `/app/media` y `/tmp`. Expone el puerto **9000**.
+- Si publicas el portal con Cloudflare Tunnel u otro proxy, define `MITUBE_PROXIES_CONFIABLES` con la IP desde la que llega al contenedor. Sin ella, todos los visitantes comparten los límites de una sola IP. El valor en uso aparece en el log al arrancar; las cabeceras `CF-Connecting-IP` y `X-Forwarded-For` de cualquier otro origen se ignoran.
 - Importación masiva dentro del contenedor: `docker exec -it mitube python import_media.py /app/media/entrada`.
+
+### Actualizar desde una versión anterior
+
+1. Respalda la base de datos (`data/portal.db`) con el contenedor detenido.
+2. Actualiza la imagen y reinicia. La migración solo agrega tablas e índices.
+3. Cada usuario debe iniciar sesión otra vez, una sola vez: las sesiones anteriores se cierran porque su token viajaba en las URL.
+4. Si usas un CDN, purga su caché de `/js` y `/css`.
+
+Para volver atrás basta con usar la imagen anterior sobre la misma base de datos: ignora las tablas nuevas y las listas se conservan.
 
 ## Despliegue en producción con nginx
 
@@ -150,9 +181,9 @@ Detalles ya resueltos en la configuración incluida:
 
 - nginx sirve `static/` directamente y proxya `/api/` a uvicorn en `127.0.0.1:9000` (uvicorn nunca queda expuesto).
 - `proxy_buffering off` + `proxy_request_buffering off`: el streaming con Range Requests y las subidas fluyen sin buffering a disco.
-- `client_max_body_size 512m` para las subidas del panel admin (el límite de la app es 500 MB).
-- `--proxy-headers --forwarded-allow-ips 127.0.0.1` en uvicorn: el rate limiting ve la IP real del cliente vía `X-Forwarded-For`.
-- HSTS, `nosniff`, `X-Frame-Options` y `Referrer-Policy` a nivel nginx; la cookie de sesión del frontend añade `Secure` automáticamente bajo HTTPS.
+- `client_max_body_size 520m` para las subidas del panel admin (el límite de la app es 500 MB).
+- `MITUBE_PROXIES_CONFIABLES=127.0.0.1` en la unidad systemd y `--no-proxy-headers` en uvicorn: la app toma la IP real del `X-Forwarded-For` de nginx y de nadie más.
+- HSTS, CSP, `nosniff`, `X-Frame-Options` y `Referrer-Policy` a nivel nginx; la cookie de sesión lleva `Secure` automáticamente bajo HTTPS.
 - Unidad systemd endurecida: usuario sin privilegios, `NoNewPrivileges`, `ProtectSystem=full`, `PrivateTmp`.
 
 ## fail2ban (capa extra sobre nginx)
@@ -170,12 +201,8 @@ sudo fail2ban-client status mitube-auth
 
 Jails incluidos:
 
-- **mitube-auth**: fuerza bruta contra `/api/auth/login|register` (respuestas 401/423/429). 8 intentos en 10 min → ban de 1 h, con ban incremental hasta 1 semana. Complementa el bloqueo de cuenta de la app: la app protege la cuenta, fail2ban corta la IP en el firewall.
+- **mitube-auth**: fuerza bruta contra `/api/auth/login|register` (respuestas 401/423/429). 8 intentos en 10 min → ban de 1 h, con ban incremental hasta 1 semana. Complementa la espera progresiva de la app: la app protege la cuenta, fail2ban corta la IP en el firewall.
 - **mitube-probe**: escaneo de la API — rachas de 403 sobre `/api/admin` (sondeo del panel) y de 404 sobre `/api/` (enumeración de rutas). 20 en 5 min → ban de 30 min.
 - **recidive**: reincidentes de cualquier jail → ban de 1 semana en todos los puertos.
 
 Los filtros están validados contra el formato `combined` de nginx (el predeterminado). Para probarlos con tu log real: `sudo fail2ban-regex /var/log/nginx/access.log /etc/fail2ban/filter.d/mitube-auth.conf`.
-
-## Notas del entorno de vista previa
-
-- En la vista previa desplegada de este entorno, el proxy limita las subidas a 10 MB por petición y la autenticación usa token Bearer (los iframes aislados bloquean cookies).

@@ -18,14 +18,20 @@ COPY seed.py import_media.py make_samples.py ./
 # Usuario sin privilegios + directorios de datos
 RUN useradd -r -m mitube \
     && mkdir -p /data media/video media/audio media/covers \
-    && chown -R mitube:mitube /app /data
+    && chown -R mitube:mitube /app/media /data
 
+# El código queda como propiedad de root: el proceso solo escribe en /data y media/
 USER mitube
 
 ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
     MITUBE_DB=/data/portal.db
 
 EXPOSE 9000
 
-# Crea el admin si no existe (idempotente) y arranca el servidor
-CMD ["sh", "-c", "python seed.py && python -m uvicorn server.main:app --host 0.0.0.0 --port 9000"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
+    CMD ["python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:9000/api/health', timeout=4)"]
+
+# Crea el admin si no existe (idempotente) y arranca el servidor.
+# --no-proxy-headers: la IP real la resuelve la app con MITUBE_PROXIES_CONFIABLES
+CMD ["sh", "-c", "python seed.py && exec python -m uvicorn server.main:app --host 0.0.0.0 --port 9000 --no-proxy-headers --no-server-header"]

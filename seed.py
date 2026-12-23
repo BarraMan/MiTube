@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from server.database import execute, init_db, q1  # noqa: E402
-from server.security import hash_password  # noqa: E402
+from server.security import hash_password, validate_password_strength  # noqa: E402
 
 
 def main() -> None:
@@ -19,9 +19,12 @@ def main() -> None:
         return
     password = os.environ.get("ADMIN_INITIAL_PASSWORD")
     generated = False
+    if password and (error := validate_password_strength(password)):
+        sys.exit(f"ADMIN_INITIAL_PASSWORD no es válida: {error}")
     if not password:
         alphabet = string.ascii_letters + string.digits + "!@#$%&*"
-        password = "".join(secrets.choice(alphabet) for _ in range(16))
+        while not password or validate_password_strength(password):
+            password = "".join(secrets.choice(alphabet) for _ in range(16))
         generated = True
     execute(
         "INSERT INTO users (username, email, password_hash, role) VALUES (?,?,?,?)",
