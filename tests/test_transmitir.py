@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import re
+import shutil
 import subprocess
 import time
 
@@ -162,7 +163,9 @@ def test_de_otro_tema_u_otro_archivo(srv, admin, compatible):
 
 
 def test_caducado(srv, admin, compatible):
-    sesion = srv.sql("SELECT MAX(id) FROM sessions")[0][0]
+    # La de `admin`: la más reciente puede ser de otra prueba y ya no valer
+    datos = _listo(admin, compatible)["url"].split("/")[3].split(".")[0]
+    sesion = base64.urlsafe_b64decode(datos + "=" * (-len(datos) % 4)).decode().split(":")[0]
     with srv.cliente() as tele:
         assert tele.get(_firmado(srv, f"{sesion}:{compatible}:video:{int(time.time()) + 60}")).status_code == 200
         assert tele.get(_firmado(srv, f"{sesion}:{compatible}:video:{int(time.time()) - 1}")).status_code == 403
@@ -367,9 +370,25 @@ def _convirtiendo(srv):
 
 
 @pytest.fixture(scope="module")
-def largos(srv):
-    return [_tema(srv, f"largo{i}.mp4", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv444p", "-c:a", "aac",
-                  tamano="1920x1080", segundos=60, fps=30) for i in range(3)]
+def video_largo(tmp_path_factory):
+    ruta = tmp_path_factory.mktemp("largo") / "largo.mp4"
+    _medio(ruta, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv444p", "-c:a", "aac",
+           tamano="1920x1080", segundos=60, fps=30)
+    return ruta
+
+
+@pytest.fixture
+def largos(srv, admin, video_largo):
+    """Tres temas nuevos en cada prueba: una los borra y otra puede dejar lista su copia."""
+    ids = srv.temas(3, "largo")
+    for tid in ids:
+        destino = srv.media / "video" / f"largo-{tid}.mp4"
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(video_largo, destino)
+        srv.sql("UPDATE tracks SET video_path = ?, audio_path = 'audio/no-esta.m4a' WHERE id = ?",
+                (f"video/{destino.name}", tid))
+    yield ids
+    _pedir(admin)  # nada queda convirtiéndose para la siguiente
 
 
 def test_un_solo_trabajo_progreso_prioridad_y_cancelacion(srv, admin, largos):
