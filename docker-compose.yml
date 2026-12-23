@@ -17,6 +17,8 @@ services:
       # Solo desde ahí se aceptan CF-Connecting-IP y X-Forwarded-For.
       # IPs/CIDRs of your reverse proxy or tunnel; empty = trust none.
       - MITUBE_PROXIES_CONFIABLES=${MITUBE_PROXIES_CONFIABLES:-}
+      # Tope en MB de la caché de ritmo (/data/ritmo) / rhythm cache cap in MB
+      - MITUBE_RITMO_MAX_MB=${MITUBE_RITMO_MAX_MB:-256}
     volumes:
       # Base de datos persistente / persistent database
       - ./data:/data

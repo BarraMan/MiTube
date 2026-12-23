@@ -4,7 +4,7 @@
 
 **English** · [Español](README.md)
 
-Responsive music and video playback portal featuring a **real-time Audio/Video switch**, cinema mode, autoplay queue, private playlists, global search, downloads, and an admin panel. FastAPI + SQLite backend; vanilla HTML/CSS/JS dark-mode frontend.
+Responsive music and video playback portal featuring a **real-time Audio/Video switch**, cinema mode, autoplay queue, beat-driven animations, private and shared playlists, installable app, global search, downloads, and an admin panel. FastAPI + SQLite backend; vanilla HTML/CSS/JS dark-mode frontend.
 
 ## Screenshots
 
@@ -45,8 +45,25 @@ Open `http://localhost:9000` in your browser.
 |---|---|---|
 | `MITUBE_DB` | Database file | `portal.db` in the project |
 | `MITUBE_MEDIA` | Media folder | `media/` in the project |
+| `MITUBE_RITMO_MAX_MB` | Size cap for the rhythm analysis cache, next to the database | `256` |
 | `MITUBE_PROXIES_CONFIABLES` | Trusted proxies: IPs or CIDRs (comma-separated) of the reverse proxy or tunnel | empty: none |
 | `TMPDIR` | Upload temporary files; needs room for twice the largest file | `/tmp` |
+
+## Player and animations
+
+Click or tap the video or cover art to pause and resume; the space bar works too.
+
+When there is no video, the cover stays in front while an animation using its colors moves behind it: **Espectrógrafo** (spectrum), **Doppler**, **Fractal**, **Nebulosa** (nebula) or **Siluetas bailando** (dancing silhouettes). The "Animación" selector pins one, turns them off with "Ninguna", or leaves the default **Carrusel**, which changes with every track and every 45 seconds. The browser remembers the choice. Animations stop on pause and in hidden tabs, and barely move when the system asks for reduced motion.
+
+The rhythm comes from the real audio: once per track and at low priority, the server uses FFmpeg to compute the level of 7 bands 25 times per second (`GET /api/tracks/{id}/ritmo`) and stores it in `ritmo/`, next to the database. That folder can be deleted; it is generated again. Until the analysis is ready, the animation moves gently.
+
+To add another animation, create its module in `static/js/visuales/` and register it in `index.js`.
+
+## Install as an app
+
+Over HTTPS (or on `localhost`), install the portal with the "Instalar MiTube" button. On iPhone: Safari → Share → Add to Home Screen. The lock screen shows the cover and controls.
+
+Offline, the interface opens with a notice but there is no music: only interface files are stored on the device, never the API, media or session data.
 
 ## Playlists
 
@@ -56,6 +73,27 @@ Each user creates their own playlists and nobody else can see them, not even an 
 - **Save the queue:** "Guardar la cola actual" button in the **Listas** tab.
 - **Reorder:** drag a track's handle (mouse or touch) or use the arrow keys.
 - **Play:** in order, shuffled, or from any track. While a playlist is playing you can browse the library without losing the queue.
+
+- **Duplicate:** creates another playlist of yours with the same tracks.
+
+### MiTube playlists
+
+These shared playlists are visible to every user in their own section. Anyone can play them and take a private, editable copy with "Copiar a mis listas". Only an administrator can edit, rename or delete the shared ones.
+
+They are loaded from a JSON file with track ids:
+
+```json
+{"listas": [{"clave": "para-bailar", "nombre": "Para bailar", "descripcion": "Ritmo sin pausa.", "temas": [12, 48, 7]}]}
+```
+
+```bash
+# Show what would happen without writing anything
+docker exec -i mitube python import_listas.py - --probar < listas.json
+# Import
+docker exec -i mitube python import_listas.py - < listas.json
+```
+
+`clave` identifies the playlist: importing again updates it without duplicating. Playlists edited or deleted by an administrator are respected unless you pass `--forzar`. Missing ids are reported and skipped; playlists absent from the file are left alone.
 
 Limits: 100 playlists per user and 1,000 tracks per playlist; a track appears once in each playlist. Deleting a track or a user also deletes the related playlist entries.
 
@@ -90,18 +128,19 @@ python -m pytest tests/ -v --ignore tests/test_portal.py
 ADMIN_INITIAL_PASSWORD='YourSecureKey#2026' python -m pytest tests/test_portal.py -v
 ```
 
-Coverage: playlists and their isolation between users, migration from the previous schema, cross-filesystem uploads, slow or failing storage, missing files, search over 26,000 tracks, one test per security defense, register/login/logout, enforced wait after 5 failed attempts, 403 admin endpoints for regular users, Range Requests (206/416), Content-Disposition, LIKE escaping, SQL-injection attempts, magic-byte upload rejection, and admin-panel protections.
+Coverage: playlists and their isolation between users, shared playlists and their importer, rhythm analysis, interface files and their versioning, migration from the previous schema, cross-filesystem uploads, slow or failing storage, missing files, search over 26,000 tracks, one test per security defense, register/login/logout, enforced wait after 5 failed attempts, 403 admin endpoints for regular users, Range Requests (206/416), Content-Disposition, LIKE escaping, SQL-injection attempts, magic-byte upload rejection, and admin-panel protections.
 
 ## Structure
 
 ```
 media-portal/
-├── server/            # FastAPI: main, database, security, limites, red, media_processing, routers/
-├── static/            # index.html, css/app.css, js/ (app, player, playlists, trackrow, admin, api, ui)
+├── server/            # FastAPI: main, database, security, limites, red, media_processing, listas, ritmo, estaticos, routers/
+├── static/            # index.html, css/app.css, js/ (app, player, playlists, trackrow, admin, api, ui, pwa, visuales/), sw.js, icons/
 ├── media/             # video/, audio/, covers/ (UUID-named files)
 ├── tests/             # pytest
 ├── seed.py            # initial admin
 ├── import_media.py    # bulk import CLI
+├── import_listas.py   # MiTube playlists importer
 ├── make_samples.py    # synthetic demo content
 └── server/schema.sql  # SQLite schema (idempotent)
 ```
@@ -147,7 +186,8 @@ docker compose up -d --build
 1. Back up the database (`data/portal.db`) with the container stopped.
 2. Update the image and restart. The migration only adds tables and indexes.
 3. Every user must sign in again, once: previous sessions are closed because their token travelled in URLs.
-4. If you use a CDN, purge its cache for `/js` and `/css`.
+4. If you use a CDN, purge its cache for `/js` and `/css` one last time. From this version on, every update uses new URLs.
+5. If you use nginx, copy `deploy/nginx-mitube.conf` again: the app now serves every file.
 
 To roll back, run the previous image on the same database: it ignores the new tables, and playlists are kept.
 
@@ -174,7 +214,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now mitube
 
 # 4. nginx + HTTPS
 sudo cp deploy/nginx-mitube.conf /etc/nginx/sites-available/mitube.conf
-# Edit server_name and root in the file, then:
+# Edit server_name in the file, then:
 sudo ln -s /etc/nginx/sites-available/mitube.conf /etc/nginx/sites-enabled/
 sudo apt install certbot python3-certbot-nginx && sudo certbot --nginx -d mitube.yourdomain.com
 sudo nginx -t && sudo systemctl reload nginx
@@ -182,11 +222,11 @@ sudo nginx -t && sudo systemctl reload nginx
 
 Details already handled by the shipped configuration:
 
-- nginx serves `static/` directly and proxies `/api/` to uvicorn at `127.0.0.1:9000` (uvicorn is never exposed).
+- nginx sends all traffic to uvicorn at `127.0.0.1:9000` (uvicorn is never exposed).
 - `proxy_buffering off` + `proxy_request_buffering off`: Range-Request streaming and uploads flow without disk buffering.
 - `client_max_body_size 520m` for admin uploads (the app limit is 500 MB).
 - `MITUBE_PROXIES_CONFIABLES=127.0.0.1` in the systemd unit and `--no-proxy-headers` on uvicorn: the app takes the real client IP from nginx's `X-Forwarded-For` and from nobody else.
-- HSTS, CSP, `nosniff`, `X-Frame-Options` and `Referrer-Policy` at the nginx level; the session cookie automatically carries `Secure` under HTTPS.
+- nginx adds HSTS; the app sets CSP, `Permissions-Policy`, `nosniff`, `X-Frame-Options` and `Referrer-Policy`; the session cookie automatically carries `Secure` under HTTPS.
 - Hardened systemd unit: unprivileged user, `NoNewPrivileges`, `ProtectSystem=full`, `PrivateTmp`.
 
 ## fail2ban (extra layer on top of nginx)

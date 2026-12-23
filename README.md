@@ -4,7 +4,7 @@
 
 **Español** · [English](README.en.md)
 
-Portal responsivo de reproducción de música y video con **switch Audio/Video en tiempo real**, modo cinema, cola con autoplay, listas de reproducción privadas, buscador global, descargas y panel de administración. Backend FastAPI + SQLite; frontend HTML/CSS/JS vanilla en modo oscuro.
+Portal responsivo de reproducción de música y video con **switch Audio/Video en tiempo real**, modo cinema, cola con autoplay, animaciones que siguen el ritmo, listas privadas y compartidas, app instalable, buscador global, descargas y panel de administración. Backend FastAPI + SQLite; frontend HTML/CSS/JS vanilla en modo oscuro.
 
 ## Capturas
 
@@ -45,8 +45,25 @@ Abre `http://localhost:9000` en el navegador.
 |---|---|---|
 | `MITUBE_DB` | Archivo de la base de datos | `portal.db` del proyecto |
 | `MITUBE_MEDIA` | Carpeta de medios | `media/` del proyecto |
+| `MITUBE_RITMO_MAX_MB` | Tope de la caché del análisis de ritmo, junto a la base de datos | `256` |
 | `MITUBE_PROXIES_CONFIABLES` | IP o CIDR (separados por comas) del proxy o túnel que entrega el tráfico | vacío: ninguno |
 | `TMPDIR` | Temporales de las subidas; necesita espacio para el doble del archivo más grande | `/tmp` |
+
+## Reproductor y animaciones
+
+Un clic o un toque en el video o la carátula pausa y reanuda; también la barra espaciadora.
+
+Cuando no hay video, la carátula queda al frente y detrás se mueve una animación con sus colores: **Espectrógrafo**, **Doppler**, **Fractal**, **Nebulosa** o **Siluetas bailando**. El selector «Animación» permite fijar una, quitarlas con «Ninguna» o dejar el **Carrusel** (predeterminado), que cambia con cada tema y cada 45 segundos. El navegador recuerda la elección. Se detienen en pausa y con la pestaña oculta, y casi no se mueven si el sistema pide reducir el movimiento.
+
+El ritmo sale del audio real: el servidor calcula con FFmpeg, una sola vez por tema y con prioridad baja, la intensidad de 7 bandas 25 veces por segundo (`GET /api/tracks/{id}/ritmo`) y la guarda en `ritmo/`, junto a la base de datos. Esa carpeta se puede borrar: se vuelve a generar. Mientras el análisis no está listo, la animación se mueve con suavidad.
+
+Para agregar otra animación, crea su módulo en `static/js/visuales/` y regístralo en `index.js`.
+
+## Instalar como aplicación
+
+Con HTTPS (o en `localhost`), el portal se instala desde el botón «Instalar MiTube». En iPhone: Safari → Compartir → Agregar a inicio. La pantalla bloqueada muestra la carátula y los controles.
+
+Sin conexión se abre la interfaz con un aviso, pero no hay música: en el dispositivo solo se guardan los archivos de la interfaz, nunca la API, los medios ni datos de la sesión.
 
 ## Listas de reproducción
 
@@ -56,6 +73,27 @@ Cada usuario crea sus propias listas y nadie más puede verlas, ni siquiera un a
 - **Guardar la cola:** botón "Guardar la cola actual" en la pestaña **Listas**.
 - **Ordenar:** arrastra el asidero de cada tema (con mouse o con el dedo) o usa las flechas del teclado.
 - **Reproducir:** completa, en orden aleatorio o desde cualquier tema. Mientras suena una lista puedes explorar la biblioteca sin perder la cola.
+
+- **Duplicar:** crea otra lista tuya con los mismos temas.
+
+### Listas de MiTube
+
+Son listas compartidas que todos los usuarios ven en su propia sección. Cualquiera puede reproducirlas y llevárselas con «Copiar a mis listas»; esa copia es privada y se edita como cualquier otra. Solo un administrador puede editar, renombrar o eliminar las compartidas.
+
+Se cargan desde un JSON con los id de los temas:
+
+```json
+{"listas": [{"clave": "para-bailar", "nombre": "Para bailar", "descripcion": "Ritmo sin pausa.", "temas": [12, 48, 7]}]}
+```
+
+```bash
+# Ver qué haría, sin escribir nada
+docker exec -i mitube python import_listas.py - --probar < listas.json
+# Importar
+docker exec -i mitube python import_listas.py - < listas.json
+```
+
+La `clave` identifica la lista: si vuelves a importar, se actualiza sin duplicarse. Las listas que un administrador editó o eliminó se respetan, salvo con `--forzar`. Los id inexistentes se informan y se omiten; las listas que no vienen en el archivo no se tocan.
 
 Límites: 100 listas por usuario y 1,000 temas por lista; un tema aparece una sola vez en cada lista. Al borrar un tema o un usuario, sus entradas en las listas se borran también.
 
@@ -90,18 +128,19 @@ python -m pytest tests/ -v --ignore tests/test_portal.py
 ADMIN_INITIAL_PASSWORD='TuClaveSegura#2026' python -m pytest tests/test_portal.py -v
 ```
 
-Cubren: listas de reproducción y su aislamiento entre usuarios, migración desde el esquema anterior, subidas entre sistemas de archivos, almacenamiento lento o con fallas, archivos ausentes, búsqueda con 26,000 temas, una prueba por cada defensa de seguridad, registro/login/logout, espera tras 5 intentos fallidos, 403 de admin para usuarios normales, Range Requests (206/416), Content-Disposition, escape de LIKE, intentos de inyección SQL, rechazo de subida por magic bytes y protecciones del panel admin.
+Cubren: listas de reproducción y su aislamiento entre usuarios, listas compartidas e importador, análisis de ritmo, archivos de la interfaz y su versión, migración desde el esquema anterior, subidas entre sistemas de archivos, almacenamiento lento o con fallas, archivos ausentes, búsqueda con 26,000 temas, una prueba por cada defensa de seguridad, registro/login/logout, espera tras 5 intentos fallidos, 403 de admin para usuarios normales, Range Requests (206/416), Content-Disposition, escape de LIKE, intentos de inyección SQL, rechazo de subida por magic bytes y protecciones del panel admin.
 
 ## Estructura
 
 ```
 media-portal/
-├── server/            # FastAPI: main, database, security, limites, red, media_processing, routers/
-├── static/            # index.html, css/app.css, js/ (app, player, playlists, trackrow, admin, api, ui)
+├── server/            # FastAPI: main, database, security, limites, red, media_processing, listas, ritmo, estaticos, routers/
+├── static/            # index.html, css/app.css, js/ (app, player, playlists, trackrow, admin, api, ui, pwa, visuales/), sw.js, icons/
 ├── media/             # video/, audio/, covers/ (archivos con nombre UUID)
 ├── tests/             # pytest
 ├── seed.py            # admin inicial
 ├── import_media.py    # importador masivo CLI
+├── import_listas.py   # importador de las Listas de MiTube
 ├── make_samples.py    # contenido de demostración sintético
 └── server/schema.sql  # esquema SQLite (idempotente)
 ```
@@ -147,7 +186,8 @@ docker compose up -d --build
 1. Respalda la base de datos (`data/portal.db`) con el contenedor detenido.
 2. Actualiza la imagen y reinicia. La migración solo agrega tablas e índices.
 3. Cada usuario debe iniciar sesión otra vez, una sola vez: las sesiones anteriores se cierran porque su token viajaba en las URL.
-4. Si usas un CDN, purga su caché de `/js` y `/css`.
+4. Si usas un CDN, purga su caché de `/js` y `/css` una última vez. Desde esta versión, cada actualización usa URL nuevas.
+5. Si usas nginx, vuelve a copiar `deploy/nginx-mitube.conf`: ahora la aplicación entrega todos los archivos.
 
 Para volver atrás basta con usar la imagen anterior sobre la misma base de datos: ignora las tablas nuevas y las listas se conservan.
 
@@ -174,7 +214,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now mitube
 
 # 4. nginx + HTTPS
 sudo cp deploy/nginx-mitube.conf /etc/nginx/sites-available/mitube.conf
-# Edita server_name y root en el archivo, luego:
+# Edita server_name en el archivo, luego:
 sudo ln -s /etc/nginx/sites-available/mitube.conf /etc/nginx/sites-enabled/
 sudo apt install certbot python3-certbot-nginx && sudo certbot --nginx -d mitube.tudominio.mx
 sudo nginx -t && sudo systemctl reload nginx
@@ -182,11 +222,11 @@ sudo nginx -t && sudo systemctl reload nginx
 
 Detalles ya resueltos en la configuración incluida:
 
-- nginx sirve `static/` directamente y proxya `/api/` a uvicorn en `127.0.0.1:9000` (uvicorn nunca queda expuesto).
+- nginx entrega todo el tráfico a uvicorn en `127.0.0.1:9000` (uvicorn nunca queda expuesto).
 - `proxy_buffering off` + `proxy_request_buffering off`: el streaming con Range Requests y las subidas fluyen sin buffering a disco.
 - `client_max_body_size 520m` para las subidas del panel admin (el límite de la app es 500 MB).
 - `MITUBE_PROXIES_CONFIABLES=127.0.0.1` en la unidad systemd y `--no-proxy-headers` en uvicorn: la app toma la IP real del `X-Forwarded-For` de nginx y de nadie más.
-- HSTS, CSP, `nosniff`, `X-Frame-Options` y `Referrer-Policy` a nivel nginx; la cookie de sesión lleva `Secure` automáticamente bajo HTTPS.
+- nginx agrega HSTS; la app pone CSP, `Permissions-Policy`, `nosniff`, `X-Frame-Options` y `Referrer-Policy`; la cookie de sesión lleva `Secure` automáticamente bajo HTTPS.
 - Unidad systemd endurecida: usuario sin privilegios, `NoNewPrivileges`, `ProtectSystem=full`, `PrivateTmp`.
 
 ## fail2ban (capa extra sobre nginx)
