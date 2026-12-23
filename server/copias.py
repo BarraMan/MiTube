@@ -165,8 +165,7 @@ def pedir(sesion: int, deseados: list[tuple[int, str]], apremia: bool = True) ->
         for i, clave in enumerate(deseados):
             prioridad = ACTUAL if apremia and i == 0 else SIGUIENTE
             if _actual and (_actual.track_id, _actual.tipo) == clave and not _actual.cancelado.is_set():
-                _actual.interesados.add(sesion)
-                _actual.prioridad = min(_actual.prioridad, prioridad)
+                _interesar(_actual, sesion, prioridad)
                 continue
             t = _pendientes.get(clave)
             if t is None:
@@ -176,14 +175,19 @@ def pedir(sesion: int, deseados: list[tuple[int, str]], apremia: bool = True) ->
                     break  # el navegador vuelve a preguntar
                 _orden += 1
                 t = _pendientes[clave] = Trabajo(*clave, prioridad, _orden)
-            t.interesados.add(sesion)
-            t.prioridad = min(t.prioridad, prioridad)
+            _interesar(t, sesion, prioridad)
         # Alguien espera frente al televisor: lo que se adelantaba para después cede el turno
         if _actual and any(t.prioridad == ACTUAL for t in _pendientes.values()) and _actual.prioridad > ACTUAL:
             _actual.cancelado.set()
         if _pendientes:
             _arrancar()
         _cambio.notify()
+
+
+def _interesar(t: Trabajo, sesion: int, prioridad: int) -> None:
+    # Si solo lo quiere esta sesión, también puede bajar: ya se eligió otro tema
+    t.prioridad = min(t.prioridad, prioridad) if t.interesados - {sesion} else prioridad
+    t.interesados.add(sesion)
 
 
 def _soltar(t: Trabajo, sesion: int) -> None:

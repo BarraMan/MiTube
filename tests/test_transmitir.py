@@ -404,6 +404,20 @@ def test_un_solo_trabajo_progreso_prioridad_y_cancelacion(srv, admin, largos):
         _pedir(admin)
 
 
+def test_el_tema_elegido_no_espera_al_anterior(srv, admin, largos):
+    a, b, c = largos
+    for elegido, anterior in ((b, a), (c, b)):
+        fin = time.monotonic() + 15
+        while _pedir(admin, anterior, elegido)[0]["estado"] != "preparando" and time.monotonic() < fin:
+            time.sleep(0.05)
+        # El anterior sigue en la cola, pero ya no es el que se espera
+        fin = time.monotonic() + 5
+        while (t := _pedir(admin, elegido, anterior))[0]["estado"] != "preparando" and time.monotonic() < fin:
+            time.sleep(0.05)
+        assert [x["estado"] for x in t] == ["preparando", "en_espera"]
+    _pedir(admin)
+
+
 def test_borrar_un_tema_mientras_se_convierte(srv, admin, largos):
     tid = largos[0]
     fin = time.monotonic() + 15
