@@ -91,6 +91,29 @@ CREATE TABLE IF NOT EXISTS playlist_tracks (
     PRIMARY KEY (playlist_id, track_id)
 ) WITHOUT ROWID;
 
+-- Listas compartidas del portal: las crea import_listas.py y solo las edita un administrador.
+-- Van en tablas propias para que una versión anterior pueda seguir usando esta BD.
+CREATE TABLE IF NOT EXISTS shared_playlists (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    clave TEXT NOT NULL UNIQUE,          -- identificador estable del importador
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    position INTEGER NOT NULL DEFAULT 0,
+    edited INTEGER NOT NULL DEFAULT 0,   -- un administrador la cambió: el importador la respeta
+    deleted INTEGER NOT NULL DEFAULT 0,  -- la borró un administrador: el importador no la revive
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS shared_playlist_tracks (
+    playlist_id INTEGER NOT NULL REFERENCES shared_playlists(id) ON DELETE CASCADE,
+    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    added_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (playlist_id, track_id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_shared_playlist_tracks_track ON shared_playlist_tracks(track_id);
 CREATE INDEX IF NOT EXISTS idx_playlists_user ON playlists(user_id);
 CREATE INDEX IF NOT EXISTS idx_playlist_tracks_track ON playlist_tracks(track_id);
 CREATE INDEX IF NOT EXISTS idx_play_events_track ON play_events(track_id, user_id, played_at);

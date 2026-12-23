@@ -13,7 +13,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY server ./server
 COPY static ./static
-COPY seed.py import_media.py make_samples.py ./
+COPY seed.py import_media.py import_listas.py make_samples.py ./
 
 # Usuario sin privilegios + directorios de datos
 RUN useradd -r -m mitube \

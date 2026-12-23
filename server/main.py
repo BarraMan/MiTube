@@ -14,7 +14,7 @@ from .database import init_db
 from .limites import LimitePeticiones
 from .media_processing import MAX_COVER_BYTES, MAX_UPLOAD_BYTES, ensure_dirs
 from .red import clave_ip, ip_cliente, registrar_configuracion
-from .routers import admin, auth, playlists, stream, tracks
+from .routers import admin, auth, playlists, shared_playlists, stream, tracks
 
 logging.basicConfig(
     level=logging.INFO,
@@ -122,6 +122,7 @@ async def security_middleware(request: Request, call_next):
 app.include_router(auth.router)
 app.include_router(tracks.router)
 app.include_router(playlists.router)
+app.include_router(shared_playlists.router)
 app.include_router(stream.router)
 app.include_router(admin.router)
 
