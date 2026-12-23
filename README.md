@@ -46,6 +46,7 @@ Abre `http://localhost:9000` en el navegador.
 | `MITUBE_DB` | Archivo de la base de datos | `portal.db` del proyecto |
 | `MITUBE_MEDIA` | Carpeta de medios | `media/` del proyecto |
 | `MITUBE_RITMO_MAX_MB` | Tope de la caché del análisis de ritmo, junto a la base de datos | `256` |
+| `MITUBE_FONDO_MAX_MB` | Tope de la caché del audio para la pantalla apagada, junto a la base de datos | `512` |
 | `MITUBE_PROXIES_CONFIABLES` | IP o CIDR (separados por comas) del proxy o túnel que entrega el tráfico | vacío: ninguno |
 | `TMPDIR` | Temporales de las subidas; necesita espacio para el doble del archivo más grande | `/tmp` |
 
@@ -53,15 +54,26 @@ Abre `http://localhost:9000` en el navegador.
 
 Un clic o un toque en el video o la carátula pausa y reanuda; también la barra espaciadora.
 
+En pantalla completa los controles quedan encima del video o la carátula. Se ocultan tras 3 segundos sin actividad y reaparecen al mover el ratón, tocar o usar el teclado; en pausa se quedan. En el celular, el primer toque solo los muestra. Teclas: espacio (pausa), ← y → (5 segundos), ↑ y ↓ (volumen), F (entrar y salir) y Esc (salir). El iPhone no ofrece esa función para elementos comunes: ahí el reproductor cubre la ventana y la barra de Safari puede seguir a la vista; en la app instalada no aparece.
+
 Cuando no hay video, la carátula queda al frente y detrás se mueve una animación con sus colores: **Espectrógrafo**, **Doppler**, **Fractal**, **Nebulosa** o **Siluetas bailando**. El selector «Animación» permite fijar una, quitarlas con «Ninguna» o dejar el **Carrusel** (predeterminado), que cambia con cada tema y cada 45 segundos. El navegador recuerda la elección. Se detienen en pausa y con la pestaña oculta, y casi no se mueven si el sistema pide reducir el movimiento.
 
 El ritmo sale del audio real: el servidor calcula con FFmpeg, una sola vez por tema y con prioridad baja, la intensidad de 7 bandas 25 veces por segundo (`GET /api/tracks/{id}/ritmo`) y la guarda en `ritmo/`, junto a la base de datos. Esa carpeta se puede borrar: se vuelve a generar. Mientras el análisis no está listo, la animación se mueve con suavidad.
 
 Para agregar otra animación, crea su módulo en `static/js/visuales/` y regístralo en `index.js`.
 
+## Con la pantalla apagada o en otra app
+
+Los navegadores móviles pausan el `<video>` al ocultarse la página, pero no el `<audio>`. Por eso, al ocultarse, el sonido pasa a un `<audio>` en el mismo segundo, sigue de un tema a otro y regresa al video al volver. Lo que pausa el usuario, una llamada u otra app no se reanuda solo.
+
+- **Qué suena:** si el audio del tema se extrajo del video, ese archivo. Si es una grabación aparte, puede durar distinto o ir desfasada; entonces se usa la pista del propio video, que el servidor separa con FFmpeg la primera vez (`GET /api/stream/{id}/fondo`; responde 202 mientras la prepara) y guarda en `fondo/`, junto a la base de datos. Esa carpeta se puede borrar. No se usa el archivo de video en el `<audio>` porque Chrome para Android también lo pausa. Los temas que empiezan con la pantalla apagada usan el audio del tema.
+- **Android:** mientras el audio releva a un video, el tema siguiente se prepara en un segundo `<audio>` antes de que termine el actual, para no perder los controles de la pantalla bloqueada entre uno y otro.
+- **iPhone:** el sistema puede cerrar el audio de la app instalada cuando un tema termina; se cambia al siguiente una fracción de segundo antes del final.
+- **Video sin imagen:** si el dispositivo no puede mostrar un video (por ejemplo, AV1 en un iPhone sin decodificador), se escucha solo el audio y se avisa.
+
 ## Instalar como aplicación
 
-Con HTTPS (o en `localhost`), el portal se instala desde el botón «Instalar MiTube». En iPhone: Safari → Compartir → Agregar a inicio. La pantalla bloqueada muestra la carátula y los controles.
+Con HTTPS (o en `localhost`), el portal sugiere instalarse con un aviso que no interrumpe la entrada ni la reproducción. En iPhone y iPad muestra los pasos: Compartir → Agregar a inicio. Con «Ahora no» vuelve a sugerirlo a los 14 días; instalado, no aparece. La pantalla bloqueada muestra la carátula y los controles.
 
 Sin conexión se abre la interfaz con un aviso, pero no hay música: en el dispositivo solo se guardan los archivos de la interfaz, nunca la API, los medios ni datos de la sesión.
 
@@ -128,14 +140,14 @@ python -m pytest tests/ -v --ignore tests/test_portal.py
 ADMIN_INITIAL_PASSWORD='TuClaveSegura#2026' python -m pytest tests/test_portal.py -v
 ```
 
-Cubren: listas de reproducción y su aislamiento entre usuarios, listas compartidas e importador, análisis de ritmo, archivos de la interfaz y su versión, migración desde el esquema anterior, subidas entre sistemas de archivos, almacenamiento lento o con fallas, archivos ausentes, búsqueda con 26,000 temas, una prueba por cada defensa de seguridad, registro/login/logout, espera tras 5 intentos fallidos, 403 de admin para usuarios normales, Range Requests (206/416), Content-Disposition, escape de LIKE, intentos de inyección SQL, rechazo de subida por magic bytes y protecciones del panel admin.
+Cubren: listas de reproducción y su aislamiento entre usuarios, listas compartidas e importador, análisis de ritmo, audio para la pantalla apagada, archivos de la interfaz y su versión, migración desde el esquema anterior, subidas entre sistemas de archivos, almacenamiento lento o con fallas, archivos ausentes, búsqueda con 26,000 temas, una prueba por cada defensa de seguridad, registro/login/logout, espera tras 5 intentos fallidos, 403 de admin para usuarios normales, Range Requests (206/416), Content-Disposition, escape de LIKE, intentos de inyección SQL, rechazo de subida por magic bytes y protecciones del panel admin.
 
 ## Estructura
 
 ```
 media-portal/
-├── server/            # FastAPI: main, database, security, limites, red, media_processing, listas, ritmo, estaticos, routers/
-├── static/            # index.html, css/app.css, js/ (app, player, playlists, trackrow, admin, api, ui, pwa, visuales/), sw.js, icons/
+├── server/            # FastAPI: main, database, security, limites, red, media_processing, listas, ritmo, fondo, estaticos, routers/
+├── static/            # index.html, css/app.css, js/ (app, player, pantalla, playlists, trackrow, admin, api, ui, pwa, visuales/), sw.js, icons/
 ├── media/             # video/, audio/, covers/ (archivos con nombre UUID)
 ├── tests/             # pytest
 ├── seed.py            # admin inicial

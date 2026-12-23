@@ -46,6 +46,7 @@ Open `http://localhost:9000` in your browser.
 | `MITUBE_DB` | Database file | `portal.db` in the project |
 | `MITUBE_MEDIA` | Media folder | `media/` in the project |
 | `MITUBE_RITMO_MAX_MB` | Size cap for the rhythm analysis cache, next to the database | `256` |
+| `MITUBE_FONDO_MAX_MB` | Size cap for the screen-off audio cache, next to the database | `512` |
 | `MITUBE_PROXIES_CONFIABLES` | Trusted proxies: IPs or CIDRs (comma-separated) of the reverse proxy or tunnel | empty: none |
 | `TMPDIR` | Upload temporary files; needs room for twice the largest file | `/tmp` |
 
@@ -53,15 +54,26 @@ Open `http://localhost:9000` in your browser.
 
 Click or tap the video or cover art to pause and resume; the space bar works too.
 
+In fullscreen, the controls sit on top of the video or cover. They hide after 3 seconds without activity and return when you move the mouse, tap or use the keyboard; they stay while paused. On phones, the first tap only shows them. Keys: space (pause), ← and → (5 seconds), ↑ and ↓ (volume), F (enter and leave) and Esc (leave). iPhone does not offer fullscreen for regular elements: there the player covers the window and Safari's bar may remain visible; it does not appear in the installed app.
+
 When there is no video, the cover stays in front while an animation using its colors moves behind it: **Espectrógrafo** (spectrum), **Doppler**, **Fractal**, **Nebulosa** (nebula) or **Siluetas bailando** (dancing silhouettes). The "Animación" selector pins one, turns them off with "Ninguna", or leaves the default **Carrusel**, which changes with every track and every 45 seconds. The browser remembers the choice. Animations stop on pause and in hidden tabs, and barely move when the system asks for reduced motion.
 
 The rhythm comes from the real audio: once per track and at low priority, the server uses FFmpeg to compute the level of 7 bands 25 times per second (`GET /api/tracks/{id}/ritmo`) and stores it in `ritmo/`, next to the database. That folder can be deleted; it is generated again. Until the analysis is ready, the animation moves gently.
 
 To add another animation, create its module in `static/js/visuales/` and register it in `index.js`.
 
+## With the screen off or in another app
+
+Mobile browsers pause `<video>` when the page is hidden, but not `<audio>`. When that happens, the sound moves to an `<audio>` element at the same second, continues from track to track and returns to the video when you come back. Anything paused by the user, a call or another app is not resumed automatically.
+
+- **What plays:** if the track's audio was extracted from the video, that file. If it is a separate recording, its length or timing may differ, so the video's own audio is used: the server extracts it with FFmpeg the first time (`GET /api/stream/{id}/fondo`; answers 202 while preparing it) and stores it in `fondo/`, next to the database. That folder can be deleted. The video file is not played in `<audio>` because Chrome for Android pauses that too. Tracks that start with the screen off use the track's audio.
+- **Android:** while audio stands in for a video, the next track is prepared in a second `<audio>` before the current one ends, so the lock-screen controls are not lost in between.
+- **iPhone:** the system may close the installed app's audio when a track ends; the next one starts a fraction of a second before the end.
+- **Video without a picture:** if the device cannot show a video (for example, AV1 on an iPhone without a decoder), only the audio plays and a notice appears.
+
 ## Install as an app
 
-Over HTTPS (or on `localhost`), install the portal with the "Instalar MiTube" button. On iPhone: Safari → Share → Add to Home Screen. The lock screen shows the cover and controls.
+Over HTTPS (or on `localhost`), the portal suggests installing itself with a notice that does not interrupt login or playback. On iPhone and iPad it shows the steps: Share → Add to Home Screen. "Ahora no" (not now) postpones it for 14 days; once installed, it does not appear. The lock screen shows the cover and controls.
 
 Offline, the interface opens with a notice but there is no music: only interface files are stored on the device, never the API, media or session data.
 
@@ -128,14 +140,14 @@ python -m pytest tests/ -v --ignore tests/test_portal.py
 ADMIN_INITIAL_PASSWORD='YourSecureKey#2026' python -m pytest tests/test_portal.py -v
 ```
 
-Coverage: playlists and their isolation between users, shared playlists and their importer, rhythm analysis, interface files and their versioning, migration from the previous schema, cross-filesystem uploads, slow or failing storage, missing files, search over 26,000 tracks, one test per security defense, register/login/logout, enforced wait after 5 failed attempts, 403 admin endpoints for regular users, Range Requests (206/416), Content-Disposition, LIKE escaping, SQL-injection attempts, magic-byte upload rejection, and admin-panel protections.
+Coverage: playlists and their isolation between users, shared playlists and their importer, rhythm analysis, screen-off audio, interface files and their versioning, migration from the previous schema, cross-filesystem uploads, slow or failing storage, missing files, search over 26,000 tracks, one test per security defense, register/login/logout, enforced wait after 5 failed attempts, 403 admin endpoints for regular users, Range Requests (206/416), Content-Disposition, LIKE escaping, SQL-injection attempts, magic-byte upload rejection, and admin-panel protections.
 
 ## Structure
 
 ```
 media-portal/
-├── server/            # FastAPI: main, database, security, limites, red, media_processing, listas, ritmo, estaticos, routers/
-├── static/            # index.html, css/app.css, js/ (app, player, playlists, trackrow, admin, api, ui, pwa, visuales/), sw.js, icons/
+├── server/            # FastAPI: main, database, security, limites, red, media_processing, listas, ritmo, fondo, estaticos, routers/
+├── static/            # index.html, css/app.css, js/ (app, player, pantalla, playlists, trackrow, admin, api, ui, pwa, visuales/), sw.js, icons/
 ├── media/             # video/, audio/, covers/ (UUID-named files)
 ├── tests/             # pytest
 ├── seed.py            # initial admin
