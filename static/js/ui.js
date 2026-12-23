@@ -1,7 +1,7 @@
 // Utilidades de interfaz compartidas (sin innerHTML con datos: solo textContent/createElement).
 
-// Almacén de preferencias: cookies con respaldo en memoria (el iframe de la
-// vista previa bloquea los almacenes del navegador; esto degrada con gracia).
+// Almacén de preferencias (volumen, modo cinema): cookies con respaldo en memoria.
+// La sesión no pasa por aquí.
 const _mem = new Map();
 
 export const store = {
@@ -50,9 +50,44 @@ export function elFrom(tag, className, text) {
   return node;
 }
 
+// Ícono de trazo (o relleno) en una rejilla de 24×24
+export function svgIcon(d, width = 2, filled = false) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '16');
+  svg.setAttribute('height', '16');
+  svg.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS(ns, 'path');
+  p.setAttribute('d', d);
+  p.setAttribute('fill', filled ? 'currentColor' : 'none');
+  if (!filled) {
+    p.setAttribute('stroke', 'currentColor');
+    p.setAttribute('stroke-width', String(width));
+    p.setAttribute('stroke-linecap', 'round');
+  }
+  svg.appendChild(p);
+  return svg;
+}
+
+export function plural(n, one, many) {
+  return `${n.toLocaleString('es-MX')} ${n === 1 ? one : many}`;
+}
+
+// Duración total de una lista: "48 min" o "3 h 05 min"
+export function formatTotal(seconds) {
+  const min = Math.max(1, Math.round(seconds / 60));
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')} min`;
+}
+
+export function closeDropdowns() {
+  document.querySelectorAll('.dropdown').forEach((d) => d.classList.add('hidden'));
+  document.querySelectorAll('.pl-dl[aria-expanded="true"]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+}
+
 // Cierra dropdowns al hacer clic fuera o con Escape
 export function bindGlobalDropdownClose() {
-  const closeAll = () => document.querySelectorAll('.dropdown').forEach((d) => d.classList.add('hidden'));
+  const closeAll = closeDropdowns;
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.dropdown-host') && !e.target.closest('.pl-dl')) closeAll();
   });

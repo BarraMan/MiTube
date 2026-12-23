@@ -1,13 +1,21 @@
 """Procesamiento multimedia: validación por magic bytes, ffprobe y extracción con FFmpeg.
 Todas las invocaciones usan listas de argumentos (nunca shell=True)."""
+import errno
 import hashlib
 import json
 import logging
+import os
+import shutil
 import subprocess
 import uuid
 from pathlib import Path
 
 from .database import MEDIA_DIR
+
+try:
+    import resource
+except ImportError:  # Windows
+    resource = None
 
 log = logging.getLogger("portal.media")
 
@@ -18,6 +26,13 @@ COVER_DIR = MEDIA_DIR / "covers"
 ALLOWED_MEDIA_EXT = {".mp4", ".mp3", ".m4a", ".flac"}
 ALLOWED_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp"}
 MAX_UPLOAD_BYTES = 500 * 1024 * 1024
+MAX_COVER_BYTES = 15 * 1024 * 1024
+
+# Un archivo hostil no debe abrir otras rutas o URL (listas HLS, concat...) ni
+# quedarse con la máquina: solo contenedores admitidos y protocolo local.
+_ENTRADA_SEGURA = ["-protocol_whitelist", "file", "-format_whitelist", "mov,mp3,flac,aac"]
+_MAX_MEMORIA = 2 * 1024 ** 3
+_MAX_SALIDA = 1024 ** 3
 
 # Firmas de tipo real (magic bytes)
 _MAGIC = [
@@ -61,20 +76,37 @@ def magic_matches_extension(head: bytes, ext: str) -> bool:
 def safe_media_path(path_str: str) -> Path:
     """Chequeo redundante anti path-traversal: la ruta debe quedar dentro de media/."""
     p = (MEDIA_DIR / path_str).resolve()
-    if not str(p).startswith(str(MEDIA_DIR.resolve()) + "/"):
+    if p == MEDIA_DIR.resolve() or not p.is_relative_to(MEDIA_DIR.resolve()):
         raise ValueError("Ruta fuera del directorio de medios")
     return p
+
+
+def _ejecutar(args: list[str], timeout: int) -> bytes:
+    """Ejecuta ffmpeg/ffprobe con límites de memoria, tamaño de salida y tiempo."""
+    with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as proc:
+        try:
+            if hasattr(resource, "prlimit"):  # solo Linux
+                try:
+                    resource.prlimit(proc.pid, resource.RLIMIT_AS, (_MAX_MEMORIA, _MAX_MEMORIA))
+                    resource.prlimit(proc.pid, resource.RLIMIT_FSIZE, (_MAX_SALIDA, _MAX_SALIDA))
+                except ProcessLookupError:
+                    pass  # ya terminó
+            out, err = proc.communicate(timeout=timeout)
+        except BaseException:
+            proc.kill()
+            raise
+    if proc.returncode:
+        raise RuntimeError(f"código {proc.returncode}: {err[-500:].decode(errors='replace')}")
+    return out
 
 
 def ffprobe_info(path: Path) -> dict | None:
     """Valida el archivo con ffprobe. Devuelve info o None si no es media válido."""
     try:
-        out = subprocess.run(
-            ["ffprobe", "-v", "error", "-print_format", "json",
-             "-show_format", "-show_streams", str(path)],
-            capture_output=True, timeout=60, check=True,
-        )
-        info = json.loads(out.stdout)
+        out = _ejecutar(["ffprobe", "-v", "error", *_ENTRADA_SEGURA, "-print_format", "json",
+                         "-show_format", "-show_streams", str(path)], timeout=60)
+        info = json.loads(out)
         if not info.get("streams"):
             return None
         return info
@@ -105,36 +137,69 @@ def sha256_of(path: Path) -> str:
     return h.hexdigest()
 
 
-def _run_ffmpeg(args: list[str]) -> bool:
+def _run_ffmpeg(entrada: list[str], salida: list[str], out: Path) -> Path | None:
+    """Procesa la entrada y devuelve `out`; si algo falla no deja archivos a medias."""
     try:
-        subprocess.run(["ffmpeg", "-y", "-v", "error", *args],
-                       capture_output=True, timeout=600, check=True)
-        return True
+        _ejecutar(["ffmpeg", "-y", "-nostdin", "-v", "error", "-threads", "2",
+                   *_ENTRADA_SEGURA, *entrada, *salida, "-threads", "2", str(out)], timeout=600)
+        if out.exists() and out.stat().st_size > 0:
+            return out
+        log.error("ffmpeg no generó %s", out.name)
     except Exception:
-        log.exception("ffmpeg falló: %s", " ".join(args[:6]))
-        return False
+        log.exception("ffmpeg falló al generar %s", out.name)
+    borrar_medio(out)
+    return None
 
 
 def extract_audio(video_path: Path) -> Path | None:
     """Extrae la rendition de audio (m4a) de un video."""
     out = AUDIO_DIR / f"{uuid.uuid4().hex}.m4a"
-    ok = _run_ffmpeg(["-i", str(video_path), "-vn", "-acodec", "aac", "-b:a", "192k", str(out)])
-    return out if ok and out.exists() else None
+    return _run_ffmpeg(["-i", str(video_path)], ["-vn", "-acodec", "aac", "-b:a", "192k"], out)
 
 
 def extract_cover_from_video(video_path: Path, at_second: float = 1.0) -> Path | None:
     out = COVER_DIR / f"{uuid.uuid4().hex}.jpg"
-    ok = _run_ffmpeg(["-ss", str(at_second), "-i", str(video_path),
-                      "-frames:v", "1", "-vf", "scale=640:-2", str(out)])
-    return out if ok and out.exists() else None
+    return _run_ffmpeg(["-ss", str(at_second), "-i", str(video_path)],
+                       ["-frames:v", "1", "-vf", "scale=640:-2"], out)
 
 
 def store_upload(tmp_path: Path, ext: str, kind: str) -> Path:
-    """Mueve el archivo validado a su directorio final con nombre UUID."""
+    """Mueve el archivo validado a su directorio final con nombre UUID.
+
+    El temporal puede estar en otro sistema de archivos (media/ en un NAS): ahí
+    no se puede renombrar, así que se copia a un oculto del directorio destino y
+    se renombra al final. El nombre definitivo nunca apunta a un archivo a medias."""
     target_dir = {"video": VIDEO_DIR, "audio": AUDIO_DIR, "cover": COVER_DIR}[kind]
     final = target_dir / f"{uuid.uuid4().hex}{ext}"
-    tmp_path.replace(final)
+    try:
+        tmp_path.replace(final)
+        return final
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            raise
+    parcial = target_dir / f".subida-{final.name}"
+    try:
+        esperado = tmp_path.stat().st_size
+        with open(tmp_path, "rb") as origen, open(parcial, "xb") as destino:
+            shutil.copyfileobj(origen, destino, 1024 * 1024)
+            destino.flush()
+            os.fsync(destino.fileno())
+        if parcial.stat().st_size != esperado:
+            raise OSError(errno.EIO, "La copia quedó incompleta", str(parcial))
+        parcial.replace(final)
+    except BaseException:
+        borrar_medio(parcial)
+        raise
+    tmp_path.unlink(missing_ok=True)
     return final
+
+
+def borrar_medio(path: Path) -> None:
+    """Borra un archivo de medios; si el almacenamiento falla queda en el log."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        log.exception("No se pudo borrar %s", path)
 
 
 def rel_media(path: Path) -> str:

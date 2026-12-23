@@ -64,7 +64,8 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
-INSERT OR IGNORE INTO settings (key, value) VALUES ('public_registration', '1');
+-- Registro cerrado en instalaciones nuevas; una BD existente conserva su valor.
+INSERT OR IGNORE INTO settings (key, value) VALUES ('public_registration', '0');
 
 CREATE TABLE IF NOT EXISTS play_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -73,6 +74,27 @@ CREATE TABLE IF NOT EXISTS play_events (
     played_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Listas de reproducción: privadas de cada usuario
+CREATE TABLE IF NOT EXISTS playlists (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS playlist_tracks (
+    playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,           -- puede tener huecos; solo importa el orden
+    added_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (playlist_id, track_id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_playlists_user ON playlists(user_id);
+CREATE INDEX IF NOT EXISTS idx_playlist_tracks_track ON playlist_tracks(track_id);
+CREATE INDEX IF NOT EXISTS idx_play_events_track ON play_events(track_id, user_id, played_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_tracks_title ON tracks(title);
 CREATE INDEX IF NOT EXISTS idx_tracks_plays ON tracks(play_count);
 CREATE INDEX IF NOT EXISTS idx_tracks_created ON tracks(created_at);

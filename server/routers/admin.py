@@ -1,28 +1,67 @@
 """Panel de administración: CRUD de usuarios, géneros y biblioteca (solo rol admin)."""
 import logging
 import os
+import shutil
+import sqlite3
 import tempfile
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
+import anyio
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 
-from ..database import execute, get_setting, q, q1, set_setting
+from ..database import execute, get_setting, q, q1, set_setting, transaccion
 from ..library import (
     AUDIO_UPGRADED, CREATED, DUP_FILE, DUP_MODALITY, VIDEO_ATTACHED,
     get_or_create_album, get_or_create_artist, ingest,
 )
 from ..media_processing import (
-    ALLOWED_IMAGE_EXT, ALLOWED_MEDIA_EXT, MAX_UPLOAD_BYTES,
-    ffprobe_info, magic_matches_extension, safe_media_path,
+    ALLOWED_IMAGE_EXT, ALLOWED_MEDIA_EXT, MAX_COVER_BYTES, MAX_UPLOAD_BYTES,
+    borrar_medio, ffprobe_info, magic_matches_extension, safe_media_path,
 )
 from ..security import (
-    EMAIL_RE, USERNAME_RE, admin_user, destroy_user_sessions, hash_password,
+    EMAIL_RE, USERNAME_RE, admin_user, current_user, destroy_user_sessions, hash_password,
     validate_password_strength,
 )
 
 log = logging.getLogger("portal.admin")
-router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(admin_user)])
+
+
+RESERVA_DISCO = 200 * 1024 * 1024
+
+
+def _exigir_espacio(bytes_subida: int) -> None:
+    """La subida pasa por el temporal dos veces: recepción y copia validada."""
+    if shutil.disk_usage(tempfile.gettempdir()).free < 2 * bytes_subida + RESERVA_DISCO:
+        log.error("Espacio temporal insuficiente para una subida de %s bytes", bytes_subida)
+        raise HTTPException(413, "No hay espacio suficiente en el servidor para esta subida.")
+
+
+class RutaAdmin(APIRoute):
+    """Verifica sesión y rol ANTES de leer el cuerpo. FastAPI recibe los archivos
+    (y los escribe a disco) antes de evaluar las dependencias, así que sin esto
+    cualquiera podría llenar el disco sin haber iniciado sesión."""
+
+    def get_route_handler(self):
+        original = super().get_route_handler()
+
+        async def verificada(request: Request):
+            await run_in_threadpool(lambda: admin_user(current_user(request)))
+            if request.method == "POST" and self.path.endswith("/tracks"):
+                await run_in_threadpool(_exigir_espacio, int(request.headers.get("content-length", 0)))
+            return await original(request)
+
+        return verificada
+
+
+router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(admin_user)],
+                   route_class=RutaAdmin)
+
+# Hash, ffprobe y ffmpeg fuera del event loop y de uno en uno: el portal sigue
+# respondiendo y dos subidas del mismo tema no pueden duplicarlo.
+_procesamiento = anyio.CapacityLimiter(1)
 
 
 # ---------- Usuarios ----------
@@ -44,9 +83,9 @@ def list_users(admin=Depends(admin_user)):
 
 @router.post("/users", status_code=201)
 def create_user(data: UserIn, admin=Depends(admin_user)):
-    if not USERNAME_RE.match(data.username):
+    if not USERNAME_RE.fullmatch(data.username):
         raise HTTPException(400, "Usuario inválido.")
-    if not EMAIL_RE.match(data.email):
+    if not EMAIL_RE.fullmatch(data.email):
         raise HTTPException(400, "Correo inválido.")
     if not data.password:
         raise HTTPException(400, "La contraseña es obligatoria.")
@@ -55,9 +94,20 @@ def create_user(data: UserIn, admin=Depends(admin_user)):
         raise HTTPException(400, err)
     if q1("SELECT id FROM users WHERE username = ? OR email = ?", (data.username, data.email)):
         raise HTTPException(409, "Usuario o correo ya existe.")
-    uid = execute("INSERT INTO users (username, email, password_hash, role, is_active) VALUES (?,?,?,?,?)",
-                  (data.username, data.email, hash_password(data.password), data.role, int(data.is_active)))
+    try:
+        uid = execute("INSERT INTO users (username, email, password_hash, role, is_active) VALUES (?,?,?,?,?)",
+                      (data.username, data.email, hash_password(data.password), data.role, int(data.is_active)))
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "Usuario o correo ya existe.")
     return {"id": uid}
+
+
+def _exigir_admin_vigente(admin_id: int) -> None:
+    """Dentro de una transacción: quien actúa sigue siendo admin. Como nadie puede
+    degradarse a sí mismo, siempre queda al menos un administrador activo, aunque
+    dos admins intenten quitarse el rol mutuamente a la vez."""
+    if q1("SELECT 1 FROM users WHERE id = ? AND role = 'admin' AND is_active = 1", (admin_id,)) is None:
+        raise HTTPException(403, "Se requiere rol de administrador.")
 
 
 @router.put("/users/{user_id}")
@@ -67,21 +117,29 @@ def update_user(user_id: int, data: UserIn, admin=Depends(admin_user)):
         raise HTTPException(404, "Usuario no encontrado.")
     if user_id == admin["id"] and (data.role != "admin" or not data.is_active):
         raise HTTPException(400, "No puedes suspenderte ni quitarte el rol admin a ti mismo.")
-    if not USERNAME_RE.match(data.username) or not EMAIL_RE.match(data.email):
+    if not USERNAME_RE.fullmatch(data.username) or not EMAIL_RE.fullmatch(data.email):
         raise HTTPException(400, "Usuario o correo inválido.")
-    dup = q1("SELECT id FROM users WHERE (username = ? OR email = ?) AND id != ?",
-             (data.username, data.email, user_id))
-    if dup:
-        raise HTTPException(409, "Usuario o correo ya existe.")
-    execute("UPDATE users SET username=?, email=?, role=?, is_active=? WHERE id=?",
-            (data.username, data.email, data.role, int(data.is_active), user_id))
     if data.password:
         err = validate_password_strength(data.password)
         if err:
             raise HTTPException(400, err)
-        execute("UPDATE users SET password_hash=? WHERE id=?", (hash_password(data.password), user_id))
-    if not data.is_active:
-        destroy_user_sessions(user_id)
+    nuevo_hash = hash_password(data.password) if data.password else None
+    dup = q1("SELECT id FROM users WHERE (username = ? OR email = ?) AND id != ?",
+             (data.username, data.email, user_id))
+    if dup:
+        raise HTTPException(409, "Usuario o correo ya existe.")
+    try:
+        with transaccion():
+            _exigir_admin_vigente(admin["id"])
+            execute("UPDATE users SET username=?, email=?, role=?, is_active=? WHERE id=?",
+                    (data.username, data.email, data.role, int(data.is_active), user_id))
+            if nuevo_hash:
+                execute("UPDATE users SET password_hash=? WHERE id=?", (nuevo_hash, user_id))
+            if nuevo_hash or not data.is_active:
+                # Conserva solo la sesión del admin si está cambiando su propia contraseña
+                destroy_user_sessions(user_id, excepto=admin["session_id"])
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "Usuario o correo ya existe.")
     return {"ok": True}
 
 
@@ -89,10 +147,11 @@ def update_user(user_id: int, data: UserIn, admin=Depends(admin_user)):
 def delete_user(user_id: int, admin=Depends(admin_user)):
     if user_id == admin["id"]:
         raise HTTPException(400, "No puedes eliminar tu propia cuenta.")
-    if q1("SELECT id FROM users WHERE id = ?", (user_id,)) is None:
-        raise HTTPException(404, "Usuario no encontrado.")
-    destroy_user_sessions(user_id)
-    execute("DELETE FROM users WHERE id = ?", (user_id,))
+    with transaccion():
+        _exigir_admin_vigente(admin["id"])
+        if q1("SELECT id FROM users WHERE id = ?", (user_id,)) is None:
+            raise HTTPException(404, "Usuario no encontrado.")
+        execute("DELETE FROM users WHERE id = ?", (user_id,))  # sus sesiones y listas caen en cascada
     log.info("Usuario eliminado id=%s por admin=%s", user_id, admin["id"])
     return {"ok": True}
 
@@ -105,7 +164,7 @@ class SettingsIn(BaseModel):
 
 @router.get("/settings")
 def get_settings(admin=Depends(admin_user)):
-    return {"public_registration": get_setting("public_registration", "1") == "1"}
+    return {"public_registration": get_setting("public_registration", "0") == "1"}
 
 
 @router.put("/settings")
@@ -136,7 +195,12 @@ def create_genre(data: GenreIn, admin=Depends(admin_user)):
 def update_genre(genre_id: int, data: GenreIn, admin=Depends(admin_user)):
     if q1("SELECT id FROM genres WHERE id = ?", (genre_id,)) is None:
         raise HTTPException(404, "Género no encontrado.")
-    execute("UPDATE genres SET name = ? WHERE id = ?", (data.name.strip(), genre_id))
+    name = data.name.strip()
+    if not name:
+        raise HTTPException(400, "Nombre vacío.")
+    if q1("SELECT id FROM genres WHERE name = ? AND id != ?", (name, genre_id)):
+        raise HTTPException(409, "El género ya existe.")
+    execute("UPDATE genres SET name = ? WHERE id = ?", (name, genre_id))
     return {"ok": True}
 
 
@@ -151,28 +215,54 @@ def delete_genre(genre_id: int, admin=Depends(admin_user)):
 
 # ---------- Biblioteca ----------
 
-async def _receive_validated(file: UploadFile, allowed_ext: set[str]) -> tuple[Path, str]:
-    """Recibe un upload a archivo temporal validando extensión, tamaño y magic bytes."""
+def _receive_validated(file: UploadFile, allowed_ext: set[str], max_bytes: int) -> tuple[Path, str]:
+    """Pasa un upload a archivo temporal validando extensión, tamaño y magic bytes."""
     ext = Path(file.filename or "").suffix.lower()
     if ext not in allowed_ext:
         raise HTTPException(400, f"Extensión no permitida: {ext or '(ninguna)'}")
-    head = await file.read(16)
-    if not magic_matches_extension(head, ext):
+    if file.size is not None and file.size > max_bytes:
+        raise HTTPException(413, f"Archivo demasiado grande (máximo {max_bytes // 1024 ** 2} MB).")
+    file.file.seek(0)
+    if not magic_matches_extension(file.file.read(16), ext):
         raise HTTPException(400, "El contenido del archivo no coincide con su extensión.")
+    file.file.seek(0)
     fd, tmp_name = tempfile.mkstemp(suffix=ext)
-    size = len(head)
     try:
         with os.fdopen(fd, "wb") as tmp:
-            tmp.write(head)
-            while chunk := await file.read(1024 * 1024):
-                size += len(chunk)
-                if size > MAX_UPLOAD_BYTES:
-                    raise HTTPException(413, "Archivo demasiado grande.")
-                tmp.write(chunk)
-    except HTTPException:
-        os.unlink(tmp_name)
+            shutil.copyfileobj(file.file, tmp, 1024 * 1024)
+    except BaseException:
+        borrar_medio(Path(tmp_name))
         raise
     return Path(tmp_name), ext
+
+
+def _procesar_subida(media: UploadFile, cover: UploadFile | None, admin_id: int, **datos) -> dict:
+    tmp = ctmp = cext = None
+    try:
+        tmp, ext = _receive_validated(media, ALLOWED_MEDIA_EXT, MAX_UPLOAD_BYTES)
+        if cover and cover.filename:
+            ctmp, cext = _receive_validated(cover, ALLOWED_IMAGE_EXT, MAX_COVER_BYTES)
+        info = ffprobe_info(tmp)
+        if info is None:
+            raise HTTPException(400, "El archivo no es un medio válido (ffprobe lo rechazó).")
+        tid, result = ingest(tmp, ext, info, cover_tmp=ctmp, cover_ext=cext, **datos)
+        if result == DUP_FILE:
+            raise HTTPException(409, "Este archivo ya existe en la biblioteca (duplicado exacto).")
+        if result == DUP_MODALITY:
+            raise HTTPException(409, "El tema ya existe con esa modalidad (no se duplica en la lista).")
+        if tid is None:
+            raise HTTPException(400, f"No se pudo procesar el archivo: {result}.")
+        log.info("Ingesta id=%s (%s) por admin=%s", tid, result, admin_id)
+        mensajes = {
+            CREATED: "Tema creado.",
+            VIDEO_ATTACHED: "Video adjuntado al tema existente (sin duplicar).",
+            AUDIO_UPGRADED: "Audio original reemplazó al extraído del video.",
+        }
+        return {"id": tid, "result": result, "message": mensajes.get(result, result)}
+    finally:
+        for p in (tmp, ctmp):
+            if p is not None:
+                borrar_medio(p)
 
 
 @router.post("/tracks", status_code=201)
@@ -188,34 +278,10 @@ async def upload_track(
 ):
     if genre_id and q1("SELECT id FROM genres WHERE id = ?", (genre_id,)) is None:
         raise HTTPException(400, "Género inexistente.")
-    tmp, ext = await _receive_validated(media, ALLOWED_MEDIA_EXT)
-    ctmp = cext = None
-    try:
-        info = ffprobe_info(tmp)
-        if info is None:
-            raise HTTPException(400, "El archivo no es un medio válido (ffprobe lo rechazó).")
-        if cover and cover.filename:
-            ctmp, cext = await _receive_validated(cover, ALLOWED_IMAGE_EXT)
-
-        tid, result = ingest(tmp, ext, info, title=title, artist=artist, album=album,
-                             year=year, genre_id=genre_id, cover_tmp=ctmp, cover_ext=cext)
-        if result == DUP_FILE:
-            raise HTTPException(409, "Este archivo ya existe en la biblioteca (duplicado exacto).")
-        if result == DUP_MODALITY:
-            raise HTTPException(409, "El tema ya existe con esa modalidad (no se duplica en la lista).")
-        if tid is None:
-            raise HTTPException(400, f"No se pudo procesar el archivo: {result}.")
-        log.info("Ingesta id=%s (%s) por admin=%s", tid, result, admin["id"])
-        mensajes = {
-            CREATED: "Tema creado.",
-            VIDEO_ATTACHED: "Video adjuntado al tema existente (sin duplicar).",
-            AUDIO_UPGRADED: "Audio original reemplazó al extraído del video.",
-        }
-        return {"id": tid, "result": result, "message": mensajes.get(result, result)}
-    finally:
-        for p in (tmp, ctmp):
-            if p is not None and p.exists():
-                p.unlink(missing_ok=True)
+    return await anyio.to_thread.run_sync(
+        lambda: _procesar_subida(media, cover, admin["id"], title=title, artist=artist,
+                                 album=album, year=year, genre_id=genre_id),
+        limiter=_procesamiento)
 
 
 class TrackEdit(BaseModel):
@@ -244,13 +310,12 @@ def delete_track(track_id: int, admin=Depends(admin_user)):
     row = q1("SELECT * FROM tracks WHERE id = ?", (track_id,))
     if row is None:
         raise HTTPException(404, "Tema no encontrado.")
+    execute("DELETE FROM tracks WHERE id = ?", (track_id,))
     for col in ("video_path", "audio_path", "cover_path"):
-        rel = row[col]
-        if rel:
+        if row[col]:
             try:
-                safe_media_path(rel).unlink(missing_ok=True)
+                borrar_medio(safe_media_path(row[col]))
             except ValueError:
                 log.error("Ruta insegura al borrar track=%s col=%s", track_id, col)
-    execute("DELETE FROM tracks WHERE id = ?", (track_id,))
     log.info("Track eliminado id=%s por admin=%s", track_id, admin["id"])
     return {"ok": True}

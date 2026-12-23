@@ -3,7 +3,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from ..database import escape_like, execute, q, q1
+from ..database import execute, q, q1, sin_acentos
 from ..security import current_user
 
 log = logging.getLogger("portal.tracks")
@@ -51,7 +51,7 @@ def list_tracks(
     album_id: int | None = Query(None, ge=1),
     q_text: str | None = Query(None, alias="q", max_length=100),
     sort: str = Query("recent"),
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=1_000_000),
     per_page: int = Query(100, ge=1, le=200),
 ):
     order = SORTS.get(sort)
@@ -65,10 +65,11 @@ def list_tracks(
     if album_id:
         where.append("t.album_id = ?"); params.append(album_id)
     if q_text and q_text.strip():
-        like = f"%{escape_like(q_text.strip())}%"
-        where.append("""(t.title LIKE ? ESCAPE '\\' OR ar.name LIKE ? ESCAPE '\\'
-                        OR IFNULL(al.title,'') LIKE ? ESCAPE '\\')""")
-        params += [like, like, like]
+        # Texto literal sin acentos ni mayúsculas; artistas y álbumes se evalúan una vez cada uno
+        where.append("""(instr(sin_acentos(t.title), ?) > 0
+                        OR t.artist_id IN (SELECT id FROM artists WHERE instr(sin_acentos(name), ?) > 0)
+                        OR t.album_id IN (SELECT id FROM albums WHERE instr(sin_acentos(title), ?) > 0))""")
+        params += [sin_acentos(q_text.strip())] * 3
     sql = TRACK_SELECT + (" WHERE " + " AND ".join(where) if where else "")
     # Conteo total (mismos filtros, sin la paginación) para la navegación
     count_sql = (

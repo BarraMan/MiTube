@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 from ..database import q1
 from ..media_processing import safe_media_path
@@ -22,7 +22,7 @@ MIME = {".mp4": "video/mp4", ".m4a": "audio/mp4", ".mp3": "audio/mpeg",
         ".flac": "audio/flac", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
         ".png": "image/png", ".webp": "image/webp"}
 
-RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+RANGE_RE = re.compile(r"bytes=([0-9]{0,18})-([0-9]{0,18})")
 
 
 def _resolve_track_file(track_id: int, kind: str) -> tuple[Path, dict]:
@@ -72,7 +72,7 @@ def stream(track_id: int, kind: str, request: Request, user=Depends(current_user
     if not range_header:
         return StreamingResponse(_file_iter(path, 0, size - 1), media_type=ctype,
                                  headers={**base_headers, "Content-Length": str(size)})
-    m = RANGE_RE.match(range_header.strip())
+    m = RANGE_RE.fullmatch(range_header.strip())
     if not m or (m.group(1) == "" and m.group(2) == ""):
         raise HTTPException(416, "Rango malformado.", headers={"Content-Range": f"bytes */{size}"})
     if m.group(1) == "":  # sufijo: bytes=-N (últimos N bytes)
@@ -82,8 +82,9 @@ def stream(track_id: int, kind: str, request: Request, user=Depends(current_user
         start, end = max(0, size - length), size - 1
     else:
         start = int(m.group(1))
-        end = int(m.group(2)) if m.group(2) else size - 1
-    if start >= size or end >= size or start > end:
+        # Un final mayor que el archivo se recorta (RFC 9110)
+        end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+    if start >= size or start > end:
         raise HTTPException(416, "Rango fuera de límites.", headers={"Content-Range": f"bytes */{size}"})
     headers = {
         **base_headers,
@@ -132,5 +133,5 @@ def cover(track_id: int, user=Depends(current_user)):
         raise HTTPException(404, "Sin portada.")
     if not path.is_file():
         raise HTTPException(404, "Sin portada.")
-    return Response(path.read_bytes(), media_type=MIME.get(path.suffix.lower(), "image/jpeg"),
-                    headers={"Cache-Control": "private, max-age=86400"})
+    return FileResponse(path, media_type=MIME.get(path.suffix.lower(), "image/jpeg"),
+                        headers={"Cache-Control": "private, max-age=86400"})

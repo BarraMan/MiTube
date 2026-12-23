@@ -5,7 +5,9 @@ import { store, toast, formatTime } from './ui.js';
 const el = (id) => document.getElementById(id);
 
 const state = {
-  queue: [],          // lista de tracks visibles (la cola)
+  queue: [],          // la cola: temas visibles de la biblioteca o una lista de reproducción
+  source: null,       // id de la lista que originó la cola; null = biblioteca
+  shuffled: false,
   index: -1,          // posición actual en la cola
   current: null,      // tema en reproducción (independiente de la cola filtrada)
   mode: 'video',      // 'video' | 'audio'
@@ -20,7 +22,37 @@ export function currentTrack() {
   return state.current;
 }
 
-export function setQueue(tracks) {
+export function getQueue() {
+  return state.queue;
+}
+
+// Navegar por la biblioteca actualiza la cola, salvo que suene una lista de reproducción
+export function setLibraryQueue(tracks) {
+  if (state.source === null) setQueue(tracks);
+}
+
+export function playQueue(tracks, i, source = null, isShuffled = false) {
+  state.source = source;
+  state.shuffled = isShuffled;
+  state.queue = tracks;
+  playIndex(i);
+}
+
+// La lista que está sonando cambió (orden, altas o bajas)
+export function syncQueue(source, tracks) {
+  if (state.source !== source) return;
+  const at = state.index;
+  const wasQueued = state.queue[at]?.id === state.current?.id;
+  if (state.shuffled) {
+    const left = new Map(tracks.map((t) => [t.id, t]));
+    const kept = state.queue.filter((t) => left.delete(t.id));
+    setQueue([...kept, ...left.values()]);
+  } else setQueue(tracks);
+  // Si se quitó el tema actual, "siguiente" continúa donde iba
+  if (state.index < 0) state.index = Math.max(-1, Math.min(wasQueued ? at - 1 : at, tracks.length - 1));
+}
+
+function setQueue(tracks) {
   state.queue = tracks;
   // Mantener el índice apuntando al tema actual si sigue en la lista;
   // si el filtro lo excluye, index=-1 y el autoplay continuará desde el inicio de la nueva cola.
@@ -87,7 +119,7 @@ export function initPlayer({ onTrackChange }) {
   // Atajos de teclado (ignorando campos de texto)
   document.addEventListener('keydown', (e) => {
     const tag = document.activeElement && document.activeElement.tagName;
-    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || document.querySelector('dialog[open]')) return;
     if (!document.getElementById('app-view') || document.getElementById('app-view').classList.contains('hidden')) return;
     if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
     else if (e.code === 'ArrowRight') media.currentTime = Math.min((media.currentTime || 0) + 5, media.duration || 0);
@@ -109,7 +141,7 @@ function paintPlayState(playing) {
 }
 
 function togglePlay() {
-  if (state.index < 0) return;
+  if (!state.current) return;
   if (media.paused) media.play().catch(() => { /* interacción requerida */ });
   else media.pause();
 }

@@ -1,14 +1,16 @@
 // Punto de entrada: autenticación, biblioteca, filtros, búsqueda y navegación.
-import { api, ApiError, mediaUrl, setToken, getToken } from './api.js';
-import { initPlayer, playIndex, setQueue, currentTrack } from './player.js';
+import { api, ApiError } from './api.js';
+import { initPlayer, playQueue, setLibraryQueue, currentTrack } from './player.js';
 import { initAdmin, showAdmin } from './admin.js';
-import { bindGlobalDropdownClose, debounce, elFrom, formatTime, toast } from './ui.js';
+import { initPlaylists, openAddDialog, showPlaylists } from './playlists.js';
+import { fillDownloadMenu, initTrackRows, markActive, trackRow } from './trackrow.js';
+import { bindGlobalDropdownClose, closeDropdowns, debounce, elFrom, plural, store, toast } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
 
 const ui = {
   user: null,
-  filter: 'all',       // all | genres | artists | albums
+  filter: 'all',       // all | genres | artists | albums | playlists
   subId: null,         // id de género/artista/álbum activo
   sort: 'recent',
   search: '',
@@ -51,8 +53,7 @@ function bindAuth() {
     authError('');
     const f = e.target;
     try {
-      const { token, user } = await api.login({ username: f.username.value.trim(), password: f.password.value });
-      setToken(token);
+      const { user } = await api.login({ username: f.username.value.trim(), password: f.password.value });
       enterApp(user);
     } catch (err) {
       authError(err instanceof ApiError ? err.message : 'No se pudo conectar con el servidor.');
@@ -66,10 +67,9 @@ function bindAuth() {
     const clientErr = validateRegisterClientSide(f);
     if (clientErr) { authError(clientErr); return; }
     try {
-      const { token, user } = await api.register({
+      const { user } = await api.register({
         username: f.username.value.trim(), email: f.email.value.trim(), password: f.password.value,
       });
-      setToken(token);
       enterApp(user);
     } catch (err) {
       authError(err instanceof ApiError ? err.message : 'No se pudo conectar con el servidor.');
@@ -77,10 +77,13 @@ function bindAuth() {
   });
 
   $('btn-logout').addEventListener('click', async () => {
-    try { await api.logout(); } catch { /* la sesión local se limpia igualmente */ }
-    setToken(null);
-    ui.user = null;
-    showView('auth');
+    try {
+      await api.logout();
+    } catch (err) {
+      // La cookie solo la puede borrar el servidor: no fingir que la sesión se cerró
+      if (!(err instanceof ApiError && err.status === 401)) { toast('No se pudo cerrar la sesión.', true); return; }
+    }
+    location.reload(); // detiene la reproducción y olvida los datos de esta cuenta
   });
 }
 
@@ -120,6 +123,10 @@ function currentParams() {
 }
 
 async function refreshTracks() {
+  const inPlaylists = ui.filter === 'playlists';
+  $('library-panel').classList.toggle('hidden', inPlaylists);
+  $('playlists-panel').classList.toggle('hidden', !inPlaylists);
+  if (inPlaylists) { await showPlaylists(); return; }
   const list = $('playlist');
   list.replaceChildren(...Array.from({ length: 6 }, () => elFrom('li', 'skeleton')));
   try {
@@ -129,12 +136,12 @@ async function refreshTracks() {
     ui.page = page || 1;
     ui.has_next = has_next;
     ui.has_prev = has_prev;
-    setQueue(tracks);
+    setLibraryQueue(tracks);
     paintList();
     paintPagination();
   } catch (err) {
     list.replaceChildren();
-    if (err instanceof ApiError && err.status === 401) { setToken(null); showView('auth'); return; }
+    if (err instanceof ApiError && err.status === 401) { showView('auth'); return; }
     toast('Error al cargar la biblioteca.', true);
   }
 }
@@ -142,7 +149,7 @@ async function refreshTracks() {
 function paintSubfilter() {
   const box = $('subfilter');
   box.replaceChildren();
-  if (ui.filter === 'all') { box.classList.add('hidden'); return; }
+  if (ui.filter === 'all' || ui.filter === 'playlists') { box.classList.add('hidden'); return; }
   const items = ui.filter === 'genres' ? ui.meta.genres
     : ui.filter === 'artists' ? ui.meta.artists
     : ui.meta.albums;
@@ -161,97 +168,11 @@ function paintSubfilter() {
 }
 
 function paintList() {
-  const list = $('playlist');
-  list.replaceChildren();
   $('list-empty').classList.toggle('hidden', ui.tracks.length > 0);
-  $('list-count').textContent = `${ui.tracks.length} temas`;
-  const cur = currentTrack();
-
-  ui.tracks.forEach((t, i) => {
-    const li = elFrom('li', 'pl-item' + (cur && cur.id === t.id ? ' active' : ''));
-    li.setAttribute('role', 'listitem');
-    li.tabIndex = 0;
-
-    const thumb = elFrom('div', 'pl-thumb');
-    if (t.has_cover) {
-      const img = document.createElement('img');
-      img.loading = 'lazy';
-      img.alt = '';
-      img.src = mediaUrl.cover(t.id);
-      thumb.appendChild(img);
-    } else {
-      thumb.textContent = '♪';
-    }
-
-    const text = elFrom('div', 'pl-text');
-    text.appendChild(elFrom('div', 'pl-title', t.title));
-    text.appendChild(elFrom('div', 'pl-sub', `${t.artist}${t.album ? ' · ' + t.album : ''}`));
-
-    const right = elFrom('div', 'pl-right dropdown-host');
-    if (t.has_video) right.appendChild(elFrom('span', 'pl-badge', 'VIDEO'));
-    right.appendChild(elFrom('span', 'pl-dur', formatTime(t.duration)));
-
-    // Botón cuadrado de descarga (aparece al hover) con menú MP3/MP4
-    const dl = elFrom('button', 'pl-dl');
-    dl.title = 'Descargar';
-    dl.setAttribute('aria-label', `Descargar ${t.title}`);
-    dl.setAttribute('aria-expanded', 'false');
-    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    icon.setAttribute('viewBox', '0 0 24 24'); icon.setAttribute('width', '15'); icon.setAttribute('height', '15');
-    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    p.setAttribute('d', 'M12 4v10m0 0 4-4m-4 4-4-4M5 19h14');
-    p.setAttribute('stroke', 'currentColor'); p.setAttribute('stroke-width', '2'); p.setAttribute('fill', 'none');
-    icon.appendChild(p);
-    dl.appendChild(icon);
-
-    const menu = buildDownloadMenu(t);
-    dl.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const wasHidden = menu.classList.contains('hidden');
-      document.querySelectorAll('.dropdown').forEach((d) => d.classList.add('hidden'));
-      menu.classList.toggle('hidden', !wasHidden);
-      dl.setAttribute('aria-expanded', String(wasHidden));
-    });
-    right.appendChild(dl);
-    right.appendChild(menu);
-
-    li.appendChild(thumb);
-    li.appendChild(text);
-    li.appendChild(right);
-
-    li.addEventListener('click', (e) => {
-      if (e.target.closest('.pl-dl') || e.target.closest('.dropdown')) return;
-      playIndex(i);
-      paintList();
-    });
-    li.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { playIndex(i); paintList(); }
-    });
-    list.appendChild(li);
-  });
-}
-
-function buildDownloadMenu(t) {
-  const menu = elFrom('div', 'dropdown hidden');
-  menu.setAttribute('role', 'menu');
-  const optAudio = elFrom('button', '', 'Descargar Audio (MP3/M4A)');
-  optAudio.addEventListener('click', () => { triggerDownload(t.id, 'audio'); menu.classList.add('hidden'); });
-  const optVideo = elFrom('button', '', 'Descargar Video (MP4)');
-  if (!t.has_video) { optVideo.disabled = true; optVideo.textContent = 'Video no disponible'; }
-  else optVideo.addEventListener('click', () => { triggerDownload(t.id, 'video'); menu.classList.add('hidden'); });
-  menu.appendChild(optAudio);
-  menu.appendChild(optVideo);
-  return menu;
-}
-
-function triggerDownload(id, kind) {
-  const a = document.createElement('a');
-  a.href = mediaUrl.download(id, kind);
-  a.download = '';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  toast('Descarga iniciada…');
+  $('list-count').textContent = plural(ui.tracks.length, 'tema', 'temas');
+  const tracks = ui.tracks;
+  $('playlist').replaceChildren(...tracks.map((t, i) => trackRow(t, { onPlay: () => playQueue(tracks, i) })));
+  markActive(currentTrack());
 }
 
 // ---------- Eventos globales ----------
@@ -278,7 +199,9 @@ function bindLibraryControls() {
   $('search-input').addEventListener('input', debounce((e) => {
     ui.search = e.target.value.trim();
     ui.page = 1;
-    refreshTracks();
+    // Buscar desde "Listas" lleva a la biblioteca, que es donde se muestran los resultados
+    if (ui.filter === 'playlists') document.querySelector('.filter-btn[data-filter="all"]').click();
+    else refreshTracks();
   }, 300));
 
   // Descargar tema actual (dropdown)
@@ -287,8 +210,14 @@ function bindLibraryControls() {
     const t = currentTrack();
     if (!t) { toast('No hay ningún tema en reproducción.', true); return; }
     const host = $('dl-current-menu');
-    host.replaceChildren(...buildDownloadMenu(t).children);
-    host.classList.toggle('hidden');
+    const wasHidden = host.classList.contains('hidden');
+    closeDropdowns();
+    fillDownloadMenu(host, t);
+    host.classList.toggle('hidden', !wasHidden);
+  });
+  $('btn-add-current').addEventListener('click', () => {
+    const t = currentTrack();
+    if (t) openAddDialog(t);
   });
 
   // Cambiar la propia contraseña (diálogo)
@@ -381,19 +310,16 @@ async function boot() {
   bindAuth();
   bindLibraryControls();
   bindGlobalDropdownClose();
-  initPlayer({ onTrackChange: () => paintList() });
+  initPlayer({ onTrackChange: markActive });
+  initTrackRows({ onAddToPlaylist: openAddDialog });
+  initPlaylists();
+  store.remove('mitube_token'); // cookie de versiones anteriores, legible por JavaScript
   initAdmin({ notifyLibraryChanged: refreshMeta, onSettingsChanged: applyPublicConfig });
   applyPublicConfig();
 
-  const token = getToken();
-  if (token) {
-    try {
-      const user = await api.me();
-      await enterApp(user);
-      return;
-    } catch { setToken(null); }
-  }
-  showView('auth');
+  let user;
+  try { user = await api.me(); } catch { showView('auth'); return; }
+  await enterApp(user);
 }
 
 boot();

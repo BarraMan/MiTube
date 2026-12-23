@@ -147,6 +147,7 @@
           </div>
         </div>
         <div class="ti-actions dropdown-host">
+          <button id="btn-add-current" class="btn-ghost" type="button">Agregar a una lista</button>
           <button id="btn-download-current" class="btn-primary btn-download">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 4v12m0 0 5-5m-5 5-5-5M4 20h16"/></svg>
             Descargar tema actual
@@ -163,7 +164,10 @@
         <button class="filter-btn" data-filter="genres">Géneros</button>
         <button class="filter-btn" data-filter="artists">Artistas</button>
         <button class="filter-btn" data-filter="albums">Álbumes</button>
+        <button class="filter-btn" data-filter="playlists">Listas</button>
       </nav>
+      <div id="playlists-panel" class="playlists-panel hidden"></div>
+      <div id="library-panel">
       <div id="subfilter" class="subfilter hidden"></div>
       <div class="list-tools">
         <label class="sort-label">Ordenar
@@ -183,6 +187,7 @@
         <button id="page-prev" class="btn-ghost" type="button" title="Anteriores 100">← Anteriores</button>
         <span id="page-info" class="muted small"></span>
         <button id="page-next" class="btn-ghost" type="button" title="Siguientes 100">Siguientes →</button>
+      </div>
       </div>
     </aside>
   </main>
@@ -244,7 +249,6 @@
           <progress id="upload-progress" class="hidden" max="100" value="0"></progress>
           <span id="upload-status" class="muted small"></span>
         </div>
-        <p class="hint">Nota: en esta vista previa desplegada, el proxy limita las subidas a 10 MB por petición.</p>
       </form>
       <h2>Temas en la biblioteca</h2>
       <div class="table-wrap">
@@ -332,6 +336,39 @@
     <div class="dialog-actions">
       <button type="button" id="change-pw-cancel" class="btn-ghost">Cancelar</button>
       <button type="submit" class="btn-primary">Guardar</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Diálogo: nombre de una lista (crear, renombrar o guardar la cola) -->
+<dialog id="list-name-dialog" class="edit-dialog small-dialog" aria-labelledby="list-name-title">
+  <form id="list-name-form" method="dialog" class="admin-form">
+    <h3 id="list-name-title"></h3>
+    <label>Nombre <input name="name" type="text" required maxlength="80" autocomplete="off"></label>
+    <p id="list-name-note" class="hint"></p>
+    <p id="list-name-error" class="form-error" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" id="list-name-cancel" class="btn-ghost">Cancelar</button>
+      <button type="submit" id="list-name-ok" class="btn-primary">Guardar</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Diálogo: agregar un tema a una lista -->
+<dialog id="list-add-dialog" class="edit-dialog small-dialog" aria-labelledby="list-add-title">
+  <form id="list-add-form" method="dialog" class="admin-form">
+    <h3 id="list-add-title">Agregar a una lista</h3>
+    <p id="list-add-track" class="muted small list-add-track"></p>
+    <div id="list-add-options" class="list-options"></div>
+    <label>Lista nueva
+      <span class="list-new-row">
+        <input name="name" type="text" required maxlength="80" autocomplete="off">
+        <button type="submit" class="btn-primary">Crear y agregar</button>
+      </span>
+    </label>
+    <p id="list-add-error" class="form-error" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" id="list-add-cancel" class="btn-ghost">Cerrar</button>
     </div>
   </form>
 </dialog>

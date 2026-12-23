@@ -1,38 +1,20 @@
-// Capa de acceso a la API. Token Bearer en memoria con respaldo en cookie
-// (el iframe de vista previa bloquea los almacenes del navegador; se degrada con gracia).
-import { store } from './ui.js';
+// Capa de acceso a la API. La sesión viaja en una cookie HttpOnly que JavaScript
+// no puede leer: aquí no se guarda ni se maneja ningún token.
 
-// En la vista previa de Perplexity el marcador se reescribe a la ruta del proxy;
-// en local y detrás de nginx queda sin reescribir y se usa el mismo origen (rutas relativas).
-const API = '__PORT_9000__'.startsWith('__') ? '' : '__PORT_9000__';
-
-let _token = null;
-
-export function getToken() {
-  if (_token) return _token;
-  _token = store.get('mitube_token');
-  return _token;
-}
-
-export function setToken(token) {
-  _token = token;
-  if (token) store.set('mitube_token', token);
-  else store.remove('mitube_token');
-}
+// El servidor exige esta cabecera en toda petición que modifica datos (anti-CSRF)
+const APP_HEADERS = { 'X-Requested-With': 'MiTube' };
 
 export class ApiError extends Error {
   constructor(status, detail) { super(detail); this.status = status; }
 }
 
 async function request(path, { method = 'GET', body, isForm = false, onProgress } = {}) {
-  const headers = {};
-  const token = getToken();
-  if (token) headers['Authorization'] = `Bearer ${token}`;
+  const headers = { ...APP_HEADERS };
 
   if (onProgress) return uploadWithProgress(path, body, headers, onProgress);
 
   if (body && !isForm) headers['Content-Type'] = 'application/json';
-  const res = await fetch(`${API}${path}`, {
+  const res = await fetch(path, {
     method, headers,
     body: body ? (isForm ? body : JSON.stringify(body)) : undefined,
   });
@@ -51,7 +33,7 @@ async function request(path, { method = 'GET', body, isForm = false, onProgress 
 function uploadWithProgress(path, formData, headers, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `${API}${path}`);
+    xhr.open('POST', path);
     for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
     xhr.upload.addEventListener('progress', (e) => {
       if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
@@ -78,6 +60,16 @@ export const api = {
   track: (id) => request(`/api/tracks/${id}`),
   meta: () => request('/api/meta'),
   registerPlay: (id) => request(`/api/tracks/${id}/play`, { method: 'POST' }),
+  playlists: {
+    all: (params = {}) => request(`/api/playlists?${new URLSearchParams(params)}`),
+    get: (id) => request(`/api/playlists/${id}`),
+    create: (d) => request('/api/playlists', { method: 'POST', body: d }),
+    rename: (id, d) => request(`/api/playlists/${id}`, { method: 'PUT', body: d }),
+    remove: (id) => request(`/api/playlists/${id}`, { method: 'DELETE' }),
+    addTracks: (id, ids) => request(`/api/playlists/${id}/tracks`, { method: 'POST', body: { track_ids: ids } }),
+    removeTrack: (id, trackId) => request(`/api/playlists/${id}/tracks/${trackId}`, { method: 'DELETE' }),
+    reorder: (id, ids) => request(`/api/playlists/${id}/order`, { method: 'PUT', body: { track_ids: ids } }),
+  },
   admin: {
     settings: () => request('/api/admin/settings'),
     updateSettings: (d) => request('/api/admin/settings', { method: 'PUT', body: d }),
@@ -94,9 +86,9 @@ export const api = {
   },
 };
 
-// URLs para elementos <video>/<img>/<a> (no admiten cabeceras → token por query)
+// URL para <video>, <img> y <a>: el navegador adjunta la cookie de sesión
 export const mediaUrl = {
-  stream: (id, kind) => `${API}/api/stream/${id}/${kind}?t=${encodeURIComponent(getToken() || '')}`,
-  download: (id, kind) => `${API}/api/download/${id}/${kind}?t=${encodeURIComponent(getToken() || '')}`,
-  cover: (id) => `${API}/api/cover/${id}?t=${encodeURIComponent(getToken() || '')}`,
+  stream: (id, kind) => `/api/stream/${id}/${kind}`,
+  download: (id, kind) => `/api/download/${id}/${kind}`,
+  cover: (id) => `/api/cover/${id}`,
 };

@@ -27,7 +27,14 @@ def admin_token(client):
 
 
 @pytest.fixture(scope="module")
-def user_token(client):
+def registro_abierto(client, admin_token):
+    """Las instalaciones nuevas nacen con el registro público cerrado."""
+    r = client.put("/api/admin/settings", json={"public_registration": True}, headers=auth(admin_token))
+    assert r.status_code == 200
+
+
+@pytest.fixture(scope="module")
+def user_token(client, registro_abierto):
     name = f"u{uuid.uuid4().hex[:10]}"
     r = client.post("/api/auth/register", json={
         "username": name, "email": f"{name}@test.mx", "password": "Segura#2026xY"})
@@ -41,14 +48,14 @@ def auth(tok):
 
 # ---------- Autenticación ----------
 
-def test_register_weak_password_rejected(client):
+def test_register_weak_password_rejected(client, registro_abierto):
     r = client.post("/api/auth/register", json={
         "username": f"w{uuid.uuid4().hex[:8]}", "email": f"w{uuid.uuid4().hex[:8]}@t.mx",
         "password": "corta"})
     assert r.status_code == 400
 
 
-def test_register_bad_email_rejected(client):
+def test_register_bad_email_rejected(client, registro_abierto):
     r = client.post("/api/auth/register", json={
         "username": f"e{uuid.uuid4().hex[:8]}", "email": "no-es-correo",
         "password": "Segura#2026xY"})
@@ -61,18 +68,18 @@ def test_login_generic_error(client):
     assert "Credenciales" in r.json()["detail"]
 
 
-def test_login_lockout_after_failures(client):
+def test_login_lockout_after_failures(client, registro_abierto):
     name = f"l{uuid.uuid4().hex[:10]}"
     client.post("/api/auth/register", json={
         "username": name, "email": f"{name}@t.mx", "password": "Segura#2026xY"})
     for _ in range(5):
         r = client.post("/api/auth/login", json={"username": name, "password": "Mala#123456"})
-    # Sexto intento: cuenta bloqueada (423) incluso con contraseña correcta
+    # Sexto intento: espera obligatoria para esta IP (423) incluso con contraseña correcta
     r = client.post("/api/auth/login", json={"username": name, "password": "Segura#2026xY"})
     assert r.status_code == 423
 
 
-def test_logout_invalidates_session(client):
+def test_logout_invalidates_session(client, registro_abierto):
     name = f"o{uuid.uuid4().hex[:10]}"
     r = client.post("/api/auth/register", json={
         "username": name, "email": f"{name}@t.mx", "password": "Segura#2026xY"})
@@ -95,33 +102,30 @@ def test_admin_denied_for_regular_user(client, user_token):
 # ---------- Streaming ----------
 
 def test_range_request_206(client, user_token):
-    r = client.get("/api/stream/1/audio", params={"t": user_token},
-                   headers={"Range": "bytes=0-1023"})
+    r = client.get("/api/stream/1/audio", headers={**auth(user_token), "Range": "bytes=0-1023"})
     assert r.status_code == 206
     assert r.headers["content-range"].startswith("bytes 0-1023/")
     assert int(r.headers["content-length"]) == 1024
 
 
 def test_range_open_ended(client, user_token):
-    r = client.get("/api/stream/1/audio", params={"t": user_token},
-                   headers={"Range": "bytes=100-"})
+    r = client.get("/api/stream/1/audio", headers={**auth(user_token), "Range": "bytes=100-"})
     assert r.status_code == 206
 
 
 def test_range_invalid_416(client, user_token):
-    r = client.get("/api/stream/1/audio", params={"t": user_token},
-                   headers={"Range": "bytes=999999999-"})
+    r = client.get("/api/stream/1/audio", headers={**auth(user_token), "Range": "bytes=999999999-"})
     assert r.status_code == 416
 
 
 def test_download_disposition(client, user_token):
-    r = client.get("/api/download/1/audio", params={"t": user_token})
+    r = client.get("/api/download/1/audio", headers=auth(user_token))
     assert r.status_code == 200
     assert r.headers["content-disposition"].startswith("attachment")
 
 
 def test_stream_nonexistent_track(client, user_token):
-    r = client.get("/api/stream/999999/audio", params={"t": user_token})
+    r = client.get("/api/stream/999999/audio", headers=auth(user_token))
     assert r.status_code == 404
 
 
