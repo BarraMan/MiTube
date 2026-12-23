@@ -101,7 +101,7 @@ def _guardar(rel: str, datos: bytes) -> None:
         DIRECTORIO.mkdir(exist_ok=True)
         parcial.write_bytes(datos)
         parcial.replace(final)
-        _recortar()
+        recortar(DIRECTORIO, ".bin", MAX_CACHE)
     except OSError:
         log.exception("No se pudo guardar el ritmo en %s", DIRECTORIO)
         with _candado:
@@ -110,17 +110,17 @@ def _guardar(rel: str, datos: bytes) -> None:
             _sin_guardar[rel] = datos
 
 
-def _recortar() -> None:
-    """Quita los ritmos que llevan más tiempo sin usarse hasta volver al tope."""
+def recortar(directorio: Path, extension: str, tope: int) -> None:
+    """Quita los archivos que llevan más tiempo sin usarse hasta volver al tope."""
     archivos = []
-    with os.scandir(DIRECTORIO) as entradas:
+    with os.scandir(directorio) as entradas:
         for e in entradas:
-            if e.name.endswith(".bin"):
+            if e.name.endswith(extension):
                 s = e.stat()
                 archivos.append((s.st_mtime, s.st_size, e.path))
     total = sum(a[1] for a in archivos)
     for _, tamano, ruta in sorted(archivos):
-        if total <= MAX_CACHE:
+        if total <= tope:
             break
         Path(ruta).unlink(missing_ok=True)
         total -= tamano

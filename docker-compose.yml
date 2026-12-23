@@ -19,6 +19,8 @@ services:
       - MITUBE_PROXIES_CONFIABLES=${MITUBE_PROXIES_CONFIABLES:-}
       # Tope en MB de la caché de ritmo (/data/ritmo) / rhythm cache cap in MB
       - MITUBE_RITMO_MAX_MB=${MITUBE_RITMO_MAX_MB:-256}
+      # Tope en MB del audio para la pantalla apagada (/data/fondo) / background audio cache cap in MB
+      - MITUBE_FONDO_MAX_MB=${MITUBE_FONDO_MAX_MB:-512}
     volumes:
       # Base de datos persistente / persistent database
       - ./data:/data

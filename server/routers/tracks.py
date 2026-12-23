@@ -22,7 +22,7 @@ SORTS = {
 TRACK_SELECT = """
 SELECT t.id, t.title, t.year, t.duration_seconds, t.play_count, t.created_at,
        t.video_path IS NOT NULL AS has_video,
-       t.cover_path IS NOT NULL AS has_cover,
+       t.cover_path IS NOT NULL AS has_cover, t.audio_extracted,
        ar.id AS artist_id, ar.name AS artist,
        al.id AS album_id, al.title AS album,
        g.id AS genre_id, g.name AS genre
@@ -38,6 +38,7 @@ def _track_dict(r) -> dict:
         "id": r["id"], "title": r["title"], "year": r["year"],
         "duration": r["duration_seconds"], "play_count": r["play_count"],
         "has_video": bool(r["has_video"]), "has_cover": bool(r["has_cover"]),
+        "audio_extracted": bool(r["audio_extracted"]),
         "artist": r["artist"], "artist_id": r["artist_id"],
         "album": r["album"], "album_id": r["album_id"],
         "genre": r["genre"], "genre_id": r["genre_id"],

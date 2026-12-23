@@ -8,8 +8,9 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
+from .. import fondo
 from ..database import q1
 from ..media_processing import reintentar, safe_media_path
 from ..security import current_user
@@ -54,6 +55,19 @@ def _resolve_track_file(track_id: int, kind: str) -> tuple[Path, dict]:
     return path, dict(row)
 
 
+def _pista_de_fondo(track_id: int) -> Path | None:
+    """Audio con la línea de tiempo del video. None: se está preparando."""
+    row = q1("SELECT video_path, audio_extracted FROM tracks WHERE id = ?", (track_id,))
+    if row is None:
+        raise HTTPException(404, "Tema no encontrado.")
+    if row["audio_extracted"] or not row["video_path"]:
+        return _resolve_track_file(track_id, "audio")[0]
+    path, pendiente = fondo.obtener(row["video_path"])
+    if path is None and not pendiente:
+        raise HTTPException(404, "No se pudo separar el audio de este video.")
+    return path
+
+
 def _file_iter(path: Path, start: int, end: int):
     """Genera chunks del rango [start, end] sin cargar el archivo en memoria."""
     with reintentar(lambda: open(path, "rb")) as f:
@@ -69,7 +83,12 @@ def _file_iter(path: Path, start: int, end: int):
 
 @router.get("/stream/{track_id}/{kind}")
 def stream(track_id: int, kind: str, request: Request, user=Depends(current_user)):
-    path, _ = _resolve_track_file(track_id, kind)
+    if kind == "fondo":
+        path = _pista_de_fondo(track_id)
+        if path is None:
+            return Response(status_code=202, headers={"Retry-After": "2", "Cache-Control": "no-store"})
+    else:
+        path, _ = _resolve_track_file(track_id, kind)
     size = path.stat().st_size
     ctype = MIME.get(path.suffix.lower(), "application/octet-stream")
     base_headers = {

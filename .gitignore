@@ -13,3 +13,4 @@ media/covers/*
 !media/covers/.gitkeep
 .env
 ritmo/
+fondo/
