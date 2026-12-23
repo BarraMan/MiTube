@@ -72,6 +72,10 @@ def test_subida_de_admin_si_se_mide_en_disco(servidor):
     with servidor.entrar() as a:
         estado, pico = subir_crudo(servidor, {"Authorization": a.headers["Authorization"]}, True)
     assert estado in (400, 422) and pico > MB
+    # El temporal se cierra después de enviar la respuesta: con la máquina ocupada tarda un poco
+    fin = time.monotonic() + 10
+    while ocupado(servidor) and time.monotonic() < fin:
+        time.sleep(0.02)
     assert ocupado(servidor) == 0
 
 

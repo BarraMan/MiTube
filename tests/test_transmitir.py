@@ -492,7 +492,8 @@ def test_precalentar_apagado_por_defecto_y_encendido(otro_servidor, tmp_path):
         s.parar()
         tid = _tema(s, "p.mp4", *H264, "-c:a", "libopus")
         s.arrancar()
-        fin = time.monotonic() + (15 if encendido == "1" else 2)
+        # La conversión cede el procesador a todo lo demás: con la máquina ocupada tarda mucho más
+        fin = time.monotonic() + (120 if encendido == "1" else 2)
         filas = []
         while len(filas) < 2 and time.monotonic() < fin:
             filas = s.sql("SELECT kind, status FROM tv_copies WHERE track_id = ? ORDER BY kind", (tid,))
