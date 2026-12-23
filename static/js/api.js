@@ -107,3 +107,15 @@ export async function mediaStatus(url) {
     return res.status;
   } catch { return 0; }
 }
+
+// Espera la pista de audio de un video (server/fondo.py). Pide un solo byte
+export async function fondoListo(url, sigue) {
+  try {
+    for (let i = 0; i < 20 && sigue(); i++) {
+      const res = await fetch(url, { headers: { Range: 'bytes=0-0' }, cache: 'no-store' });
+      if (res.status !== 202) return res.ok;
+      await new Promise((ok) => { setTimeout(ok, 1500 + i * 500); });
+    }
+  } catch { /* sin conexión: se usará el audio del tema */ }
+  return false;
+}

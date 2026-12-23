@@ -103,17 +103,13 @@
     </div>
   </header>
 
-  <div id="install-bar" class="install-bar hidden">
-    <span>Ten MiTube a la mano, como una app.</span>
-    <button id="btn-install" class="btn-primary" type="button">Instalar MiTube</button>
-    <button id="btn-install-later" class="btn-ghost" type="button">Ahora no</button>
-  </div>
-
   <main id="layout" class="layout">
     <!-- Columna del reproductor -->
     <section class="player-col" aria-label="Reproductor">
       <div id="player-shell" class="player-shell">
         <video id="media-el" playsinline preload="metadata"></video>
+        <audio id="audio-el" preload="metadata"></audio>
+        <audio id="audio-2" preload="auto"></audio>
         <div id="cover-pane" class="cover-pane hidden">
           <img id="cover-img" alt="Portada del álbum">
           <div class="cover-glow" aria-hidden="true"></div>
@@ -128,7 +124,7 @@
         </div>
       </div>
 
-      <div class="controls">
+      <div id="controls" class="controls">
         <div class="seek-row">
           <span id="time-cur" class="time">0:00</span>
           <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Posición de reproducción">
@@ -165,8 +161,9 @@
             <button id="btn-cinema" class="btn-icon" title="Modo cinema" aria-label="Modo cinema">
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/></svg>
             </button>
-            <button id="btn-fullscreen" class="btn-icon" title="Pantalla completa" aria-label="Pantalla completa">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+            <button id="btn-fullscreen" class="btn-icon" title="Pantalla completa (F)" aria-label="Pantalla completa">
+              <svg class="ic-entrar" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+              <svg class="ic-salir" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/></svg>
             </button>
           </div>
         </div>
@@ -411,22 +408,26 @@
   </form>
 </dialog>
 
-<!-- Diálogo: instalar en iPhone o iPad -->
-<dialog id="ios-dialog" class="edit-dialog small-dialog" aria-labelledby="ios-title">
-  <div class="admin-form dialog-box">
-    <h3 id="ios-title">Instalar MiTube</h3>
-    <ol class="ios-steps">
+<!-- Sugerencia de instalación (no aparece si ya está instalada) -->
+<aside id="install-card" class="install-card hidden" role="dialog" aria-labelledby="install-title">
+  <img src="icons/apple-touch-icon.png" alt="" width="44" height="44">
+  <div class="install-text">
+    <h3 id="install-title">Instala MiTube</h3>
+    <p id="install-desc" class="muted small">Ábrela desde tu pantalla de inicio, como cualquier app.</p>
+    <ol id="ios-steps" class="ios-steps hidden">
       <li>Toca <strong>Compartir</strong>
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 15V3m0 0L8 7m4-4 4 4M7 11H5v10h14V11h-2"/></svg>
-        en la barra del navegador.</li>
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" role="img" aria-label="(cuadro con flecha hacia arriba)"><path d="M12 15V3m0 0L8 7m4-4 4 4M7 11H5v10h14V11h-2"/></svg>
+        en el navegador.</li>
       <li>Elige <strong>Agregar a inicio</strong>.</li>
       <li>Confirma con <strong>Agregar</strong>.</li>
     </ol>
-    <div class="dialog-actions">
-      <button type="button" id="ios-close" class="btn-primary">Entendido</button>
-    </div>
   </div>
-</dialog>
+  <div class="install-actions">
+    <button id="install-have" class="btn-ghost hidden" type="button">Ya la tengo</button>
+    <button id="install-later" class="btn-ghost" type="button">Ahora no</button>
+    <button id="install-ok" class="btn-primary" type="button">Instalar</button>
+  </div>
+</aside>
 
 <script type="module" src="js/app.js"></script>
 </body>

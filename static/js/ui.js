@@ -1,5 +1,9 @@
 // Utilidades de interfaz compartidas (sin innerHTML con datos: solo textContent/createElement).
 
+// iPadOS se presenta como Mac, pero con pantalla táctil
+export const esIOS = /iPhone|iPad|iPod/.test(navigator.userAgent)
+  || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
 // Preferencias de este navegador (volumen, modo cinema, animación): localStorage con respaldo
 // en memoria. Las cookies de versiones anteriores se siguen leyendo. La sesión no pasa por aquí.
 const _mem = new Map();

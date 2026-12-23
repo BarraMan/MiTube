@@ -384,6 +384,7 @@ progress { accent-color: var(--accent); width: 200px; }
 /* Toast */
 .toast {
   position: fixed; bottom: calc(26px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
+  width: max-content; max-width: calc(100vw - 28px);
   background: var(--bg-3); color: var(--text);
   border: 1px solid var(--line); border-radius: 12px;
   padding: 12px 20px; font-weight: 600; font-size: 14px;
@@ -488,9 +489,7 @@ progress { accent-color: var(--accent); width: 200px; }
 .list-group { margin-top: 8px; }
 
 /* ---------- App instalable y avisos ---------- */
-.install-bar, .notice-bar { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px 12px; font-size: 14px; font-weight: 600; }
-.install-bar { padding: 10px 20px; background: var(--bg-1); border-bottom: 1px solid var(--line); }
-.install-bar .btn-primary { padding: 8px 14px; font-size: 13.5px; }
+.notice-bar { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px 12px; font-size: 14px; font-weight: 600; }
 .notice-bar {
   position: fixed; left: 50%; bottom: calc(26px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 90;
   width: max-content; max-width: calc(100vw - 28px); text-align: center;
@@ -501,12 +500,64 @@ progress { accent-color: var(--accent); width: 200px; }
 .offline-card { text-align: center; }
 .offline-card h1 { font-size: 24px; font-weight: 900; letter-spacing: -.02em; }
 .offline-card p { margin: 8px 0 22px; }
-.dialog-box { width: min(420px, 92vw); }
-.ios-steps { padding-left: 20px; display: grid; gap: 10px; margin-bottom: 16px; }
+.install-card {
+  position: fixed; right: calc(20px + env(safe-area-inset-right)); bottom: calc(20px + env(safe-area-inset-bottom)); z-index: 80;
+  width: min(380px, calc(100vw - 28px)); padding: 16px;
+  display: grid; grid-template-columns: 44px 1fr; gap: 12px 14px; align-items: start;
+  background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 16px 40px rgba(0,0,0,.5); animation: installIn .3s ease;
+}
+@keyframes installIn { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+.install-card img { border-radius: 10px; }
+.install-card h3 { font-size: 16px; font-weight: 800; }
+.install-card p { margin-top: 2px; }
+.install-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.install-actions .btn-primary { padding: 9px 18px; font-size: 14px; }
+.ios-steps { padding-left: 18px; margin-top: 10px; display: grid; gap: 8px; font-size: 14px; }
 .ios-steps svg { vertical-align: -3px; }
 @media (max-width: 640px) {
+  .install-card { right: 14px; }
   .player-shell.with-cover { aspect-ratio: 4 / 3; }
   .ctrl-right { flex-wrap: wrap; justify-content: center; }
   .visual-pick { order: 1; margin: 0; } /* en su propio renglón, bajo los botones */
 }
-.layout.fullscreen .player-shell { aspect-ratio: auto; border-radius: 0; border: 0; }
+.ic-salir, .en-pantalla .ic-entrar { display: none; }
+.en-pantalla .ic-salir { display: block; }
+.player-shell audio { display: none; }
+
+/* ---------- Pantalla completa: los controles van encima del video ---------- */
+/* Doble clase: gana a las proporciones del modo cinema y del celular */
+.player-shell.en-pantalla.en-pantalla {
+  aspect-ratio: auto; width: 100%; height: 100%; max-height: none; border-radius: 0; border: 0; outline: none;
+}
+/* Navegadores sin esa función para elementos comunes (iPhone): se cubre la ventana */
+.player-shell.simulada.simulada { position: fixed; inset: 0; z-index: 200; width: 100vw; height: 100vh; height: 100dvh; }
+html:has(.player-shell.simulada) { overflow: hidden; }
+.en-pantalla .controls {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 6; margin: 0; cursor: default;
+  padding: 70px calc(24px + env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left));
+  background: linear-gradient(to top, rgba(5,5,8,.88), rgba(5,5,8,.62) 55%, transparent);
+  opacity: 0; pointer-events: none; transition: opacity .25s;
+}
+.en-pantalla.con-controles .controls { opacity: 1; pointer-events: auto; }
+#player-shell.en-pantalla:not(.con-controles) { cursor: none; }
+.en-pantalla #btn-cinema { display: none; }
+.en-pantalla .time, .en-pantalla .av-label, .en-pantalla .visual-pick, .en-pantalla .volume-wrap { color: #e6e6ee; }
+.en-pantalla input[type=range] { background: linear-gradient(to right, var(--accent) var(--fill, 0%), rgba(255,255,255,.3) var(--fill, 0%)); }
+.en-pantalla .btn-icon:hover { background: rgba(255,255,255,.14); }
+.en-pantalla .btn-play:hover { background: var(--accent); }
+.en-pantalla .toggle[aria-checked="false"] { background: rgba(255,255,255,.3); }
+.en-pantalla .controls :focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+@media (hover: none) and (pointer: coarse) {
+  .en-pantalla .volume-wrap { display: none; } /* el teléfono tiene sus botones */
+  .en-pantalla .btn-icon { width: 46px; height: 46px; }
+  .en-pantalla .btn-play { width: 54px; height: 54px; }
+  /* Más superficie para el dedo sin engrosar la barra */
+  .en-pantalla input[type=range] { height: 29px; background-clip: content-box; padding: 12px 0; border-radius: 3px / 15px; }
+  .en-pantalla input[type=range]::-webkit-slider-thumb { width: 18px; height: 18px; margin: 0; }
+}
+@media (max-height: 480px) {
+  .en-pantalla .controls { padding-top: 40px; padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+  .en-pantalla .controls-row { margin-top: 4px; flex-wrap: nowrap; }
+  .en-pantalla .cover-pane img { width: 44vh; } /* que no la tapen los controles */
+}

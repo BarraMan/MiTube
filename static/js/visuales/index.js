@@ -54,7 +54,7 @@ let paleta = COLORES_BASE.map((c) => [...c]);
 let meta = COLORES_BASE;
 const lector = new Lector();
 
-export function initVisuales({ mediaEl, coverImg, layer, select }) {
+export function initVisuales({ mediaEl, elementos, coverImg, layer, select }) {
   media = mediaEl; img = coverImg; capa = layer;
   select.append(new Option('Carrusel', 'carrusel'), ...ESCENAS.map((e) => new Option(e.nombre, e.id)),
     new Option('Ninguna', 'ninguna'));
@@ -71,8 +71,11 @@ export function initVisuales({ mediaEl, coverImg, layer, select }) {
     revisar();
   });
 
-  for (const e of ['playing', 'pause', 'ended', 'emptied']) media.addEventListener(e, revisar);
-  media.addEventListener('seeked', () => { reloj = media.currentTime; if (!cuadro) unCuadro(); });
+  // El que suena puede cambiar de elemento: se atiende a todos y se lee el que esté en turno
+  for (const m of elementos) {
+    for (const e of ['playing', 'pause', 'ended', 'emptied']) m.addEventListener(e, revisar);
+    m.addEventListener('seeked', () => { reloj = media().currentTime; if (!cuadro) unCuadro(); });
+  }
   document.addEventListener('visibilitychange', revisar);
   quieto.addEventListener('change', revisar);
   img.addEventListener('load', () => { meta = paletaDe(img); if (!cuadro) { paleta = meta.map((c) => [...c]); unCuadro(); } });
@@ -106,8 +109,8 @@ function revisar() {
   else if (nuevoTema && eleccion === 'carrusel') poner(alAzar());
   nuevoTema = false;
   if (quieto.matches) { detener(); unCuadro(); return; } // una sola imagen, sin movimiento
-  if (media.paused || media.ended || document.hidden || !enPantalla) { detener(); return; }
-  if (media.readyState >= 3) pedir();
+  if (media().paused || media().ended || document.hidden || !enPantalla) { detener(); return; }
+  if (media().readyState >= 3) pedir();
   if (!cuadro) { antes = 0; cuadro = requestAnimationFrame(paso); }
 }
 
@@ -200,21 +203,21 @@ function dibujar(v, f) {
 // Imagen fija: en pausa, al cambiar de tamaño o con movimiento reducido
 function unCuadro() {
   if (!actual || !activa() || !capa.clientWidth) return;
-  const t = quieto.matches ? 20 : media.currentTime || 0;
+  const t = quieto.matches ? 20 : media().currentTime || 0;
   dibujar(actual, lector.leer(t, 1 / 60));
 }
 
 function paso(ahora) {
   cuadro = requestAnimationFrame(paso);
-  if (!antes) { antes = ahora; reloj = media.currentTime; return; }
+  if (!antes) { antes = ahora; reloj = media().currentTime; return; }
   if (ahora - antes < 14) return; // 60 cuadros por segundo bastan en pantallas de 120 Hz
   const dt = Math.min(0.1, (ahora - antes) / 1000);
   medirFluidez(ahora - antes);
   antes = ahora;
 
   // Mientras se carga más audio el tiempo no avanza
-  if (media.readyState >= 3) reloj += dt * media.playbackRate;
-  const desfase = media.currentTime - reloj;
+  if (media().readyState >= 3) reloj += dt * media().playbackRate;
+  const desfase = media().currentTime - reloj;
   reloj += Math.abs(desfase) > 0.15 ? desfase : desfase * 0.06;
 
   const k = 1 - Math.exp(-dt * 2.5);
