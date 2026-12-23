@@ -49,6 +49,19 @@ function uploadWithProgress(path, formData, headers, onProgress) {
   });
 }
 
+// Las listas propias y las de MiTube tienen las mismas operaciones
+const listas = (base) => ({
+  all: (params = {}) => request(`${base}?${new URLSearchParams(params)}`),
+  get: (id) => request(`${base}/${id}`),
+  create: (d) => request(base, { method: 'POST', body: d }),
+  copy: (id) => request(`${base}/${id}/copy`, { method: 'POST' }),
+  rename: (id, d) => request(`${base}/${id}`, { method: 'PUT', body: d }),
+  remove: (id) => request(`${base}/${id}`, { method: 'DELETE' }),
+  addTracks: (id, ids) => request(`${base}/${id}/tracks`, { method: 'POST', body: { track_ids: ids } }),
+  removeTrack: (id, trackId) => request(`${base}/${id}/tracks/${trackId}`, { method: 'DELETE' }),
+  reorder: (id, ids) => request(`${base}/${id}/order`, { method: 'PUT', body: { track_ids: ids } }),
+});
+
 export const api = {
   config: () => request('/api/auth/config'),
   register: (d) => request('/api/auth/register', { method: 'POST', body: d }),
@@ -60,16 +73,8 @@ export const api = {
   track: (id) => request(`/api/tracks/${id}`),
   meta: () => request('/api/meta'),
   registerPlay: (id) => request(`/api/tracks/${id}/play`, { method: 'POST' }),
-  playlists: {
-    all: (params = {}) => request(`/api/playlists?${new URLSearchParams(params)}`),
-    get: (id) => request(`/api/playlists/${id}`),
-    create: (d) => request('/api/playlists', { method: 'POST', body: d }),
-    rename: (id, d) => request(`/api/playlists/${id}`, { method: 'PUT', body: d }),
-    remove: (id) => request(`/api/playlists/${id}`, { method: 'DELETE' }),
-    addTracks: (id, ids) => request(`/api/playlists/${id}/tracks`, { method: 'POST', body: { track_ids: ids } }),
-    removeTrack: (id, trackId) => request(`/api/playlists/${id}/tracks/${trackId}`, { method: 'DELETE' }),
-    reorder: (id, ids) => request(`/api/playlists/${id}/order`, { method: 'PUT', body: { track_ids: ids } }),
-  },
+  playlists: listas('/api/playlists'),
+  shared: listas('/api/shared-playlists'), // Listas de MiTube: solo un administrador las modifica
   admin: {
     settings: () => request('/api/admin/settings'),
     updateSettings: (d) => request('/api/admin/settings', { method: 'PUT', body: d }),
@@ -92,6 +97,8 @@ export const mediaUrl = {
   download: (id, kind) => `/api/download/${id}/${kind}`,
   cover: (id) => `/api/cover/${id}`,
 };
+
+export const ritmoUrl = (id) => `/api/tracks/${id}/ritmo`;
 
 // Estado HTTP de un archivo pidiendo un solo byte; 0 si no hay conexión
 export async function mediaStatus(url) {

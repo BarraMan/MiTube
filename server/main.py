@@ -2,14 +2,14 @@
 Incluye cabeceras de seguridad, rate limiting básico, manejo global de errores
 (el detalle técnico va al log, nunca a la respuesta) y servido estático local."""
 import logging
-from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
+from . import estaticos
 from .database import init_db
 from .limites import LimitePeticiones
 from .media_processing import MAX_COVER_BYTES, MAX_UPLOAD_BYTES, ensure_dirs
@@ -114,6 +114,7 @@ async def security_middleware(request: Request, call_next):
             "default-src 'none'; script-src 'self'; connect-src 'self'; media-src 'self'; "
             "img-src 'self' data:; style-src 'self' https://api.fontshare.com; "
             "font-src 'self' https://cdn.fontshare.com; "
+            "manifest-src 'self'; worker-src 'self'; "
             "base-uri 'none'; form-action 'self'; frame-ancestors 'self'",
         )
     return response
@@ -132,16 +133,11 @@ def health():
     return {"ok": True}
 
 
-# ---- Frontend estático (modo local; en despliegue lo sirve el CDN) ----
-STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
-
-
-@app.get("/")
-def index():
-    return FileResponse(STATIC_DIR / "index.html")
-
-
-# Mismas rutas relativas que usa index.html (css/, js/) para modo local
-app.mount("/css", StaticFiles(directory=STATIC_DIR / "css"), name="css")
-app.mount("/js", StaticFiles(directory=STATIC_DIR / "js"), name="js")
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+# ---- Interfaz web ----
+app.include_router(estaticos.router)
+app.mount("/v", estaticos.Versionados(directory=estaticos.STATIC_DIR), name="versionados")
+app.mount("/icons", StaticFiles(directory=estaticos.STATIC_DIR / "icons"), name="icons")
+# Rutas de versiones anteriores
+app.mount("/css", StaticFiles(directory=estaticos.STATIC_DIR / "css"), name="css")
+app.mount("/js", StaticFiles(directory=estaticos.STATIC_DIR / "js"), name="js")
+app.mount("/static", StaticFiles(directory=estaticos.STATIC_DIR), name="static")

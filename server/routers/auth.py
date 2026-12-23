@@ -112,6 +112,8 @@ def login(data: LoginIn, request: Request, response: Response):
 def logout(request: Request, response: Response, user=Depends(current_user)):
     destroy_session(token_de(request)[0])
     quitar_cookie(response)
+    # Portadas y audio que el navegador guardó con esta sesión
+    response.headers["Clear-Site-Data"] = '"cache"'
     return {"ok": True}
 
 

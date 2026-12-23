@@ -1,4 +1,5 @@
-// Listas de reproducción del usuario: índice, detalle, orden y diálogos.
+// Listas de reproducción: las del usuario y las de MiTube (compartidas, que solo modifica un
+// administrador). Índice, detalle, orden y diálogos.
 import { api, ApiError } from './api.js';
 import { currentTrack, getQueue, playQueue, syncQueue } from './player.js';
 import { markActive, trackRow } from './trackrow.js';
@@ -8,12 +9,17 @@ const $ = (id) => document.getElementById(id);
 const PLAY = 'M8 5v14l11-7z';
 
 let detail = null;      // lista abierta (con sus temas) o null en el índice
-let lists = [];
+let lists = null;       // { own, shared }
+let isAdmin = () => false;
 let addTarget = null;   // tema del diálogo "Agregar a una lista"
 let onNameSubmit = null;
 let request = 0;        // descarta respuestas que llegan después de cambiar de vista
 
 const errMsg = (err, fallback) => (err instanceof ApiError ? err.message : fallback);
+const apiOf = (p) => (p.shared ? api.shared : api.playlists);
+// Identifica la cola: los dos tipos de lista tienen numeración propia
+const sourceOf = (p) => (p.shared ? `mitube-${p.id}` : p.id);
+const editable = (p) => !p.shared || isAdmin();
 const summary = (n, seconds) => plural(n, 'tema', 'temas') + (n ? ` · ${formatTotal(seconds)}` : '');
 
 function button(className, label, onClick, icon) {
@@ -31,16 +37,16 @@ export async function showPlaylists() {
   detail = null;
   const mine = ++request;
   const panel = $('playlists-panel');
-  if (!lists.length) panel.replaceChildren(...Array.from({ length: 3 }, () => elFrom('div', 'skeleton')));
+  if (!lists) panel.replaceChildren(...Array.from({ length: 3 }, () => elFrom('div', 'skeleton')));
   try {
-    const res = await api.playlists.all();
+    const [own, shared] = await Promise.all([api.playlists.all(), api.shared.all()]);
     if (mine !== request) return;
-    lists = res.playlists;
+    lists = { own: own.playlists, shared: shared.playlists.map((p) => ({ ...p, shared: true })) };
     paintIndex();
   } catch (err) {
     if (mine !== request) return;
-    panel.replaceChildren(elFrom('div', 'list-empty', 'No se pudieron cargar tus listas.'));
-    toast(errMsg(err, 'No se pudieron cargar tus listas.'), true);
+    panel.replaceChildren(elFrom('div', 'list-empty', 'No se pudieron cargar las listas.'));
+    toast(errMsg(err, 'No se pudieron cargar las listas.'), true);
   }
 }
 
@@ -50,32 +56,43 @@ function paintIndex() {
     button('btn-primary', 'Nueva lista', () => askName('Nueva lista', '', 'Crear', createEmpty), 'M12 5v14M5 12h14'),
     button('btn-ghost', 'Guardar la cola actual', saveQueue),
   );
-  const ul = elFrom('ul', 'playlist');
-  for (const p of lists) {
+  const nodes = [elFrom('h2', 'list-section', 'Mis listas'), tools, lists.own.length ? indexRows(lists.own)
+    : elFrom('div', 'list-empty', 'Aún no tienes listas. Crea una o agrega temas desde el menú de cada canción.')];
+  if (lists.shared.length) {
+    nodes.push(elFrom('h2', 'list-section', 'Listas de MiTube'),
+      elFrom('p', 'hint list-section-note', 'Para todos. Copia una a tus listas para cambiarla a tu gusto.'),
+      indexRows(lists.shared));
+  }
+  $('playlists-panel').replaceChildren(...nodes);
+}
+
+function indexRows(items) {
+  const ul = elFrom('ul', 'list-index');
+  for (const p of items) {
     const li = elFrom('li', 'list-row');
     const open = elFrom('button', 'list-open');
     open.type = 'button';
     const text = elFrom('span', 'pl-text');
     text.append(elFrom('span', 'pl-title', p.name), elFrom('span', 'pl-sub', summary(p.track_count, p.duration)));
+    if (p.description) text.append(elFrom('span', 'list-desc', p.description));
     const thumb = elFrom('span', 'pl-thumb');
     thumb.appendChild(svgIcon('M4 6h16M4 12h10M4 18h10M18 12v7', 2));
     open.append(thumb, text);
-    open.addEventListener('click', () => openPlaylist(p.id));
-    const play = button('btn-icon', '', () => playFromIndex(p.id), PLAY);
+    open.addEventListener('click', () => openPlaylist(p));
+    const play = button('btn-icon', '', () => playFromIndex(p), PLAY);
     play.title = 'Reproducir lista';
     play.setAttribute('aria-label', `Reproducir la lista ${p.name}`);
     play.disabled = !p.track_count;
     li.append(open, play);
     ul.appendChild(li);
   }
-  $('playlists-panel').replaceChildren(tools, lists.length ? ul
-    : elFrom('div', 'list-empty', 'Aún no tienes listas. Crea una o agrega temas desde el menú de cada canción.'));
+  return ul;
 }
 
 async function createEmpty(name) {
   const res = await api.playlists.create({ name });
   toast(`Lista “${res.name}” creada.`);
-  await openPlaylist(res.id);
+  await openPlaylist(res);
 }
 
 function saveQueue() {
@@ -84,23 +101,25 @@ function saveQueue() {
   askName('Guardar la cola actual', '', 'Guardar', async (name) => {
     const res = await api.playlists.create({ name, track_ids: ids });
     toast(`Lista “${res.name}” creada con ${plural(res.added, 'tema', 'temas')}.`);
-    await openPlaylist(res.id);
+    await openPlaylist(res);
   }, `Se guardarán ${plural(ids.length, 'tema', 'temas')} en su orden actual.`);
 }
 
-async function playFromIndex(id) {
+async function playFromIndex(item) {
   try {
-    const p = await api.playlists.get(id);
-    if (p.tracks.length) playQueue(p.tracks, 0, p.id);
+    const p = await load(item);
+    if (p.tracks.length) playQueue(p.tracks, 0, sourceOf(p));
   } catch (err) { toast(errMsg(err, 'No se pudo abrir la lista.'), true); }
 }
 
 // ---------- Detalle ----------
 
-async function openPlaylist(id) {
+const load = async (item) => ({ ...await apiOf(item).get(item.id), shared: !!item.shared });
+
+async function openPlaylist(item) {
   const mine = ++request;
   try {
-    const p = await api.playlists.get(id);
+    const p = await load(item);
     if (mine !== request) return;
     detail = p;
     paintDetail();
@@ -121,14 +140,25 @@ function shuffled(tracks) {
 
 function paintDetail() {
   const p = detail;
-  const back = button('btn-ghost list-back', '← Mis listas', showPlaylists);
+  const back = button('btn-ghost list-back', '← Listas', showPlaylists);
   const title = elFrom('h2', 'list-title', p.name);
   const count = elFrom('p', 'muted small', summary(p.tracks.length, p.tracks.reduce((s, t) => s + (t.duration || 0), 0)));
+  const desc = elFrom('p', 'list-detail-desc', p.description || '');
   const tools = elFrom('div', 'lists-tools');
-  const play = button('btn-primary', 'Reproducir', () => playQueue(p.tracks, 0, p.id), PLAY);
-  const shuffle = button('btn-ghost', 'Aleatorio', () => playQueue(shuffled(p.tracks), 0, p.id, true));
+  const play = button('btn-primary', 'Reproducir', () => playQueue(p.tracks, 0, sourceOf(p)), PLAY);
+  const shuffle = button('btn-ghost', 'Aleatorio', () => playQueue(shuffled(p.tracks), 0, sourceOf(p), true));
+  const copy = button('btn-ghost', p.shared ? 'Copiar a mis listas' : 'Duplicar', () => copyList(p, copy));
   play.disabled = shuffle.disabled = !p.tracks.length;
-  tools.append(play, shuffle,
+  tools.append(play, shuffle, copy);
+  if (p.shared && isAdmin()) tools.append(
+    button('btn-ghost', 'Editar', () => askName('Editar lista de MiTube', p.name, 'Guardar', async (name, description) => {
+      const res = await api.shared.rename(p.id, { name, description });
+      title.textContent = p.name = res.name;
+      desc.textContent = p.description = res.description;
+      toast('Lista actualizada.');
+    }, 'El cambio lo verán todos los usuarios.', p.description)),
+    button('btn-ghost danger', 'Eliminar', () => removeList(p)));
+  if (!p.shared) tools.append(
     button('btn-ghost', 'Renombrar', () => askName('Renombrar lista', p.name, 'Guardar', async (name) => {
       const res = await api.playlists.rename(p.id, { name });
       p.name = res.name;
@@ -140,22 +170,35 @@ function paintDetail() {
   const ul = elFrom('ul', 'playlist');
   p.tracks.forEach((t) => {
     const li = trackRow(t, {
-      onPlay: () => playQueue(p.tracks, p.tracks.indexOf(t), p.id),
-      extra: [{ label: 'Quitar de esta lista', onClick: () => removeTrack(p, t) }],
+      onPlay: () => playQueue(p.tracks, p.tracks.indexOf(t), sourceOf(p)),
+      extra: !editable(p) ? [] : [{ label: 'Quitar de esta lista', onClick: () => removeTrack(p, t) }],
     });
-    li.classList.add('sortable');
-    li.prepend(dragHandle(p, t, li, ul));
+    if (editable(p)) {
+      li.classList.add('sortable');
+      li.prepend(dragHandle(p, t, li, ul));
+    }
     ul.appendChild(li);
   });
-  $('playlists-panel').replaceChildren(back, title, count, tools, p.tracks.length ? ul
+  $('playlists-panel').replaceChildren(back, title, desc, count, tools, p.tracks.length ? ul
     : elFrom('div', 'list-empty', 'La lista está vacía. Agrega temas desde el menú de cada canción.'));
   markActive(currentTrack());
 }
 
-async function removeList(p) {
-  if (!confirm(`¿Eliminar la lista “${p.name}”? Los temas seguirán en la biblioteca.`)) return;
+async function copyList(p, copy) {
+  copy.disabled = true;
   try {
-    await api.playlists.remove(p.id);
+    const res = await apiOf(p).copy(p.id);
+    toast(`Lista “${res.name}” creada en Mis listas.`);
+    if (detail === p) await openPlaylist(res);
+  } catch (err) { toast(errMsg(err, 'No se pudo copiar la lista.'), true); }
+  finally { copy.disabled = false; }
+}
+
+async function removeList(p) {
+  if (!confirm(p.shared ? `¿Eliminar “${p.name}” para todos los usuarios? Las copias que hayan hecho se conservan.`
+    : `¿Eliminar la lista “${p.name}”? Los temas seguirán en la biblioteca.`)) return;
+  try {
+    await apiOf(p).remove(p.id);
     toast('Lista eliminada.');
     await showPlaylists();
   } catch (err) { toast(errMsg(err, 'No se pudo eliminar la lista.'), true); }
@@ -163,9 +206,9 @@ async function removeList(p) {
 
 async function removeTrack(p, t) {
   try {
-    await api.playlists.removeTrack(p.id, t.id);
+    await apiOf(p).removeTrack(p.id, t.id);
     p.tracks = p.tracks.filter((x) => x.id !== t.id);
-    syncQueue(p.id, p.tracks);
+    syncQueue(sourceOf(p), p.tracks);
     if (detail === p) paintDetail();
     toast('Tema quitado de la lista.');
   } catch (err) { toast(errMsg(err, 'No se pudo quitar el tema.'), true); }
@@ -233,24 +276,27 @@ function saveOrder(p, ul) {
   const tracks = [...ul.children].map((li) => byId.get(li.dataset.id));
   if (tracks.every((t, i) => t === p.tracks[i])) return;
   p.tracks = tracks;
-  syncQueue(p.id, tracks);
+  syncQueue(sourceOf(p), tracks);
   const ids = tracks.map((t) => t.id);
   // En serie: varios movimientos seguidos se guardan en el orden en que se hicieron
-  saving = saving.then(() => api.playlists.reorder(p.id, ids)).catch(async (err) => {
+  saving = saving.then(() => apiOf(p).reorder(p.id, ids)).catch(async (err) => {
     toast(errMsg(err, 'No se pudo guardar el orden.'), true);
-    if (detail === p) await openPlaylist(p.id);
+    if (detail === p) await openPlaylist(p);
   });
 }
 
 // ---------- Diálogos ----------
 
-function askName(title, value, action, onSubmit, note = '') {
+// Con `description` (texto) el diálogo pide también la descripción
+function askName(title, value, action, onSubmit, note = '', description = null) {
   const f = $('list-name-form');
   $('list-name-title').textContent = title;
   $('list-name-note').textContent = note;
   $('list-name-ok').textContent = action;
   $('list-name-error').textContent = '';
   f.elements.name.value = value;
+  $('list-desc-field').classList.toggle('hidden', description === null);
+  f.elements.description.value = description || '';
   onNameSubmit = onSubmit;
   $('list-name-dialog').showModal();
   f.elements.name.select();
@@ -271,50 +317,55 @@ export async function openAddDialog(track) {
   $('list-add-error').textContent = '';
   $('list-add-form').reset();
   const box = $('list-add-options');
-  box.replaceChildren(elFrom('p', 'muted small', 'Cargando tus listas…'));
+  box.replaceChildren(elFrom('p', 'muted small', 'Cargando las listas…'));
   $('list-add-dialog').showModal();
   try {
-    const { playlists } = await api.playlists.all({ track_id: track.id });
+    const [own, shared] = await Promise.all([
+      api.playlists.all({ track_id: track.id }), isAdmin() ? api.shared.all({ track_id: track.id }) : { playlists: [] }]);
     if (addTarget !== track) return;
-    box.replaceChildren(...playlists.map((p) => {
+    const option = (p) => {
       const b = button('list-option', '', () => addTo(p));
       b.append(elFrom('span', 'pl-title', p.name),
         elFrom('span', 'pl-sub', p.contains ? 'Ya está en la lista' : plural(p.track_count, 'tema', 'temas')));
       b.disabled = p.contains;
       return b;
-    }));
-    if (!playlists.length) box.replaceChildren(elFrom('p', 'muted small', 'Aún no tienes listas: crea la primera aquí abajo.'));
+    };
+    box.replaceChildren(...(own.playlists.length ? own.playlists.map(option)
+      : [elFrom('p', 'muted small', 'Aún no tienes listas: crea la primera aquí abajo.')]));
+    if (shared.playlists.length) box.append(elFrom('p', 'muted small list-group', 'Listas de MiTube (para todos)'),
+      ...shared.playlists.map((p) => option({ ...p, shared: true })));
   } catch (err) {
     box.replaceChildren();
-    $('list-add-error').textContent = errMsg(err, 'No se pudieron cargar tus listas.');
+    $('list-add-error').textContent = errMsg(err, 'No se pudieron cargar las listas.');
   }
 }
 
 async function addTo(p) {
   try {
-    const res = await api.playlists.addTracks(p.id, [addTarget.id]);
+    const res = await apiOf(p).addTracks(p.id, [addTarget.id]);
     $('list-add-dialog').close();
     toast(res.added ? `Agregado a “${p.name}”.` : `Ya estaba en “${p.name}”.`);
-    await refreshAfterAdd(p.id);
+    await refreshAfterAdd(p);
   } catch (err) { $('list-add-error').textContent = errMsg(err, 'No se pudo agregar el tema.'); }
 }
 
-async function refreshAfterAdd(id) {
+async function refreshAfterAdd(p) {
   if ($('playlists-panel').classList.contains('hidden')) return;
   if (!detail) await showPlaylists();
-  else if (detail.id === id) {
-    await openPlaylist(id);
-    if (detail) syncQueue(id, detail.tracks);
+  else if (sourceOf(detail) === sourceOf(p)) {
+    await openPlaylist(p);
+    if (detail) syncQueue(sourceOf(p), detail.tracks);
   }
 }
 
-export function initPlaylists() {
+export function initPlaylists(opts) {
+  isAdmin = opts.isAdmin;
   $('list-name-cancel').addEventListener('click', () => $('list-name-dialog').close());
   $('list-name-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const f = e.target;
     submitDialog(f, $('list-name-error'), async () => {
-      await onNameSubmit(f.elements.name.value.trim());
+      await onNameSubmit(f.elements.name.value.trim(), f.elements.description.value.trim());
       $('list-name-dialog').close();
     });
   });
@@ -326,7 +377,7 @@ export function initPlaylists() {
       const res = await api.playlists.create({ name: f.elements.name.value.trim(), track_ids: [addTarget.id] });
       $('list-add-dialog').close();
       toast(`Agregado a la lista nueva “${res.name}”.`);
-      await refreshAfterAdd(res.id);
+      await refreshAfterAdd(res);
     });
   });
 }

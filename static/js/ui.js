@@ -1,11 +1,15 @@
 // Utilidades de interfaz compartidas (sin innerHTML con datos: solo textContent/createElement).
 
-// Almacén de preferencias (volumen, modo cinema): cookies con respaldo en memoria.
-// La sesión no pasa por aquí.
+// Preferencias de este navegador (volumen, modo cinema, animación): localStorage con respaldo
+// en memoria. Las cookies de versiones anteriores se siguen leyendo. La sesión no pasa por aquí.
 const _mem = new Map();
 
 export const store = {
   get(key) {
+    try {
+      const v = localStorage.getItem(key);
+      if (v !== null) return v;
+    } catch { /* almacenamiento bloqueado */ }
     try {
       const m = document.cookie.match(new RegExp('(?:^|; )' + key + '=([^;]*)'));
       if (m) return decodeURIComponent(m[1]);
@@ -14,13 +18,11 @@ export const store = {
   },
   set(key, value) {
     _mem.set(key, value);
-    try {
-      const secure = location.protocol === 'https:' ? '; Secure' : '';
-      document.cookie = `${key}=${encodeURIComponent(value)}; path=/; max-age=86400; SameSite=Lax${secure}`;
-    } catch { /* sin cookies */ }
+    try { localStorage.setItem(key, value); } catch { /* almacenamiento bloqueado */ }
   },
   remove(key) {
     _mem.delete(key);
+    try { localStorage.removeItem(key); } catch { /* almacenamiento bloqueado */ }
     try { document.cookie = `${key}=; path=/; max-age=0`; } catch { /* sin cookies */ }
   },
 };

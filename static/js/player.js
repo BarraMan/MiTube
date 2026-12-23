@@ -1,6 +1,7 @@
 // Reproductor: switch Audio/Video en tiempo real, cola, autoplay, modo cinema.
 import { api, mediaStatus, mediaUrl } from './api.js';
-import { store, toast, formatTime } from './ui.js';
+import { store, toast, formatTime, plural } from './ui.js';
+import { initVisuales, mostrarVisual, temaVisual } from './visuales/index.js';
 
 const MAX_SKIPPED = 25; // más ausentes seguidos: falla el almacenamiento, no los temas
 
@@ -114,6 +115,14 @@ export function initPlayer({ onTrackChange }) {
   });
 
   el('btn-play').addEventListener('click', togglePlay);
+  // Un clic o un toque en la ventana (video o carátula) pausa y reanuda
+  el('player-shell').addEventListener('click', () => {
+    if (!state.current) return;
+    togglePlay();
+    flash(!media.paused);
+  });
+  initVisuales({ mediaEl: media, coverImg, layer: el('visuales'), select: el('visual-select') });
+  initMediaSession();
   el('btn-next').addEventListener('click', next);
   el('btn-prev').addEventListener('click', prev);
   el('av-toggle').addEventListener('click', toggleMode);
@@ -147,8 +156,55 @@ function paintPlayState(playing) {
 
 function togglePlay() {
   if (!state.current) return;
-  if (media.paused) media.play().catch(() => { /* interacción requerida */ });
+  if (media.error) loadRendition(state.current, state.mode, 0, true); // falló la carga: otro intento
+  else if (media.paused) media.play().catch(() => { /* interacción requerida */ });
   else media.pause();
+}
+
+function flash(playing) {
+  el('flash-play').classList.toggle('hidden', !playing);
+  el('flash-pause').classList.toggle('hidden', playing);
+  const f = el('play-flash');
+  f.classList.remove('on');
+  void f.offsetWidth; // reinicia la animación si se toca varias veces
+  f.classList.add('on');
+}
+
+// ---------- Pantalla bloqueada, audífonos y teclas multimedia ----------
+
+function initMediaSession() {
+  if (!('mediaSession' in navigator)) return;
+  const actions = {
+    play: () => { if (media.paused) togglePlay(); },
+    pause: () => media.pause(),
+    previoustrack: prev,
+    nexttrack: next,
+    seekto: (d) => { if (media.duration) media.currentTime = Math.min(d.seekTime, media.duration); },
+  };
+  for (const [name, fn] of Object.entries(actions)) {
+    try { navigator.mediaSession.setActionHandler(name, fn); } catch { /* acción no admitida aquí */ }
+  }
+  for (const e of ['loadedmetadata', 'play', 'pause', 'seeked', 'ratechange']) media.addEventListener(e, paintPosition);
+}
+
+function paintPosition() {
+  if (!('mediaSession' in navigator)) return;
+  navigator.mediaSession.playbackState = media.paused ? 'paused' : 'playing';
+  if (!Number.isFinite(media.duration) || !media.duration) return;
+  try {
+    navigator.mediaSession.setPositionState({
+      duration: media.duration, playbackRate: media.playbackRate, position: Math.min(media.currentTime, media.duration),
+    });
+  } catch { /* opcional */ }
+}
+
+function paintMediaSession(t) {
+  if (!('mediaSession' in navigator)) return;
+  const icon = document.querySelector('link[rel="apple-touch-icon"]').href;
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: t.title, artist: t.artist, album: t.album || '',
+    artwork: [{ src: t.has_cover ? new URL(mediaUrl.cover(t.id), location.href).href : icon }],
+  });
 }
 
 function toggleCinema() {
@@ -200,8 +256,10 @@ export function playIndex(i, { autoplay = true, step = 1 } = {}) {
     toggle.setAttribute('aria-checked', state.mode === 'video' ? 'true' : 'false');
   }
 
+  temaVisual(t);
   loadRendition(t, state.mode, 0, autoplay);
   paintTrackInfo(t);
+  paintMediaSession(t);
   if (state.onTrackChange) state.onTrackChange(t);
 }
 
@@ -216,7 +274,7 @@ async function onLoadError() {
   if (status !== 404 && !(status >= 200 && status < 300)) {
     toast(status === 401 ? 'Tu sesión terminó. Vuelve a iniciar sesión.'
       : 'El servidor no responde; no se pudo reproducir el tema.', true);
-    paintPlayState(false);
+    media.pause();
     return;
   }
   if (t.has_video && !state.triedOther) {
@@ -233,13 +291,13 @@ async function onLoadError() {
   if (state.skipped >= MAX_SKIPPED) {
     state.skipped = 0;
     toast('Faltan demasiados archivos seguidos; revisa el almacenamiento.', true);
-    paintPlayState(false);
+    media.pause();
     return;
   }
   const more = i < state.queue.length;
   toast(`“${t.title}” no está disponible${more ? '; se omite.' : '.'}`, true);
   if (more) playIndex(i, { step: back ? -1 : 1, autoplay: state.autoplay });
-  else paintPlayState(false);
+  else media.pause();
 }
 
 function loadRendition(track, mode, startAt, autoplay) {
@@ -251,9 +309,11 @@ function loadRendition(track, mode, startAt, autoplay) {
     media.removeEventListener('loadedmetadata', onMeta);
     state.skipped = 0;
     if (startAt > 0) restorePosition(startAt);
-    if (autoplay) media.play().catch(() => { /* autoplay bloqueado hasta interacción */ });
   };
   media.addEventListener('loadedmetadata', onMeta);
+  // Sin esperar a los metadatos: con la pantalla bloqueada el teléfono suspende la página
+  // entre un tema y otro si no queda una reproducción pendiente
+  if (autoplay) media.play().catch(() => { /* autoplay bloqueado hasta interacción */ });
   setPane(kind === 'video' ? 'video' : 'audio', track);
 }
 
@@ -273,12 +333,14 @@ function restorePosition(target) {
 
 function setPane(mode, track) {
   const showCover = mode === 'audio';
+  el('player-shell').classList.toggle('with-cover', showCover);
   if (showCover) {
     coverImg.src = track.has_cover ? mediaUrl.cover(track.id) : fallbackCover();
     coverPane.classList.remove('hidden');
   } else {
     coverPane.classList.add('hidden');
   }
+  mostrarVisual(showCover);
 }
 
 function fallbackCover() {
@@ -371,5 +433,5 @@ function paintTrackInfo(t) {
   document.getElementById('ti-album').textContent = t.album || '';
   document.getElementById('ti-year').textContent = t.year ? String(t.year) : '';
   document.getElementById('ti-genre').textContent = t.genre || '';
-  document.getElementById('ti-plays').textContent = `${t.play_count} reproducciones`;
+  document.getElementById('ti-plays').textContent = plural(t.play_count, 'reproducción', 'reproducciones');
 }

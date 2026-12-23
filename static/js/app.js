@@ -2,6 +2,7 @@
 import { api, ApiError } from './api.js';
 import { initPlayer, playQueue, setLibraryQueue, currentTrack } from './player.js';
 import { initAdmin, showAdmin } from './admin.js';
+import { initPwa } from './pwa.js';
 import { initPlaylists, openAddDialog, showPlaylists } from './playlists.js';
 import { fillDownloadMenu, initTrackRows, markActive, trackRow } from './trackrow.js';
 import { bindGlobalDropdownClose, closeDropdowns, debounce, elFrom, plural, store, toast } from './ui.js';
@@ -23,6 +24,7 @@ const ui = {
 // ---------- Autenticación ----------
 
 function showView(name) {
+  $('offline-view').classList.toggle('hidden', name !== 'offline');
   $('auth-view').classList.toggle('hidden', name !== 'auth');
   $('app-view').classList.toggle('hidden', name !== 'app');
   $('admin-view').classList.toggle('hidden', name !== 'admin');
@@ -312,14 +314,34 @@ async function boot() {
   bindGlobalDropdownClose();
   initPlayer({ onTrackChange: markActive });
   initTrackRows({ onAddToPlaylist: openAddDialog });
-  initPlaylists();
+  initPlaylists({ isAdmin: () => ui.user?.role === 'admin' });
+  initPwa();
   store.remove('mitube_token'); // cookie de versiones anteriores, legible por JavaScript
   initAdmin({ notifyLibraryChanged: refreshMeta, onSettingsChanged: applyPublicConfig });
-  applyPublicConfig();
+  $('btn-retry').addEventListener('click', start);
+  addEventListener('online', () => { if (!$('offline-view').classList.contains('hidden')) start(); });
+  await start();
+}
 
+async function start() {
   let user;
-  try { user = await api.me(); } catch { showView('auth'); return; }
+  try { user = await api.me(); } catch (err) {
+    applyPublicConfig();
+    // Sin respuesta del servidor no se sabe si hay sesión: no pedir la contraseña
+    if (err instanceof ApiError && err.status < 500) showView('auth');
+    else showOffline();
+    return;
+  }
+  applyPublicConfig();
   await enterApp(user);
+}
+
+function showOffline() {
+  $('offline-title').textContent = navigator.onLine ? 'MiTube no responde' : 'Sin conexión';
+  $('offline-text').textContent = navigator.onLine
+    ? 'El servidor no está disponible en este momento. Intenta de nuevo en unos minutos.'
+    : 'Tu música y tus videos están en el servidor. Conéctate a internet para escucharlos.';
+  showView('offline');
 }
 
 boot();
