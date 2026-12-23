@@ -12,3 +12,4 @@ media/covers/*
 !media/audio/.gitkeep
 !media/covers/.gitkeep
 .env
+ritmo/

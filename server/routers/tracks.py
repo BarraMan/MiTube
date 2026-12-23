@@ -1,8 +1,10 @@
 """Biblioteca: listado con filtros/orden/búsqueda, metadatos y conteo de reproducciones."""
 import logging
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 
+from .. import ritmo
 from ..database import execute, q, q1, sin_acentos
 from ..security import current_user
 
@@ -102,6 +104,20 @@ def get_track(track_id: int, user=Depends(current_user)):
     if r is None:
         raise HTTPException(404, "Tema no encontrado.")
     return _track_dict(r)
+
+
+@router.get("/tracks/{track_id}/ritmo")
+def get_ritmo(track_id: Annotated[int, Path(ge=1, le=2 ** 63 - 1)], user=Depends(current_user)):
+    """Envolvente del tema (formato en server/ritmo.py). 202: se está calculando,
+    vuelve a preguntar; 204: no se puede obtener. Nunca espera el cálculo."""
+    r = q1("SELECT audio_path, video_path FROM tracks WHERE id = ?", (track_id,))
+    if r is None:
+        raise HTTPException(404, "Tema no encontrado.")
+    rel = r["audio_path"] or r["video_path"]
+    datos, pendiente = ritmo.obtener(rel) if rel else (None, False)
+    if datos:
+        return Response(datos, media_type="application/octet-stream")
+    return Response(status_code=202, headers={"Retry-After": "2"}) if pendiente else Response(status_code=204)
 
 
 @router.get("/meta")

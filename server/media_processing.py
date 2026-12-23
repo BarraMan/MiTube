@@ -98,14 +98,14 @@ def reintentar(fn):
             time.sleep(pausa)
 
 
-def _ejecutar(args: list[str], timeout: int) -> bytes:
+def _ejecutar(args: list[str], timeout: int, prioridad: int = 10) -> bytes:
     """Ejecuta ffmpeg/ffprobe con límites de memoria, tamaño de salida y tiempo."""
     with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE) as proc:
         try:
             if hasattr(resource, "prlimit"):  # solo Linux
                 try:
-                    os.setpriority(os.PRIO_PROCESS, proc.pid, 10)  # primero el portal
+                    os.setpriority(os.PRIO_PROCESS, proc.pid, prioridad)  # primero el portal
                     resource.prlimit(proc.pid, resource.RLIMIT_AS, (_MAX_MEMORIA, _MAX_MEMORIA))
                     resource.prlimit(proc.pid, resource.RLIMIT_FSIZE, (_MAX_SALIDA, _MAX_SALIDA))
                 except ProcessLookupError:
