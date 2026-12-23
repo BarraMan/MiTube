@@ -21,9 +21,41 @@ from server.media_processing import (  # noqa: E402
     ALLOWED_MEDIA_EXT, ensure_dirs, ffprobe_info, magic_matches_extension,
 )
 
+try:
+    from mutagen.id3 import ID3  # respeta Encoding.LATIN1 del ID3 (ffprobe NO lo respeta)
+except Exception:  # pragma: no cover - fallback si mutagen no está
+    ID3 = None
+
+
+def _id3_tags(path: Path) -> dict | None:
+    """Lee los tags ID3 con mutagen, que respeta la codificación (LATIN1/UTF-16/UTF-8).
+    ffprobe (via ffprobe_info) ignora LATIN1 y convierte el acento a U+FFFD (?)."""
+    if ID3 is None or path.suffix.lower() not in (".mp3",):
+        return None
+    try:
+        id3 = ID3(path)
+        def g(frame):
+            v = id3.get(frame)
+            return str(v).strip() if v else ""
+        return {
+            "title": g("TIT2"),
+            "artist": g("TPE1") or g("TPE2"),
+            "album": g("TALB"),
+            "year": g("TDRL") or g("TYER"),
+        }
+    except Exception:
+        return None
+
+
+def _ffprobe_tags(info: dict) -> dict:
+    return {k.lower(): v for k, v in (info.get("format", {}).get("tags") or {}).items()}
+
 
 def tags_from(info: dict, path: Path) -> dict:
-    tags = {k.lower(): v for k, v in (info.get("format", {}).get("tags") or {}).items()}
+    # Preferencia: mutagen (respeta LATIN1/UTF-16/UTF-8) -> sin U+FFFD.
+    # Fallback: ffprobe (puede corromper acentos LATIN1 con U+FFFD ?).
+    id3 = _id3_tags(path)
+    tags = id3 if id3 and (id3.get("title") or id3.get("artist")) else _ffprobe_tags(info)
     return {
         "title": (tags.get("title") or path.stem).strip(),
         "artist": (tags.get("artist") or tags.get("album_artist") or UNKNOWN_ARTIST).strip(),
@@ -55,7 +87,17 @@ def import_file(path: Path, genre_id: int | None) -> str:
     # Copia a temporal para no mover el original del usuario
     fd, tmp_name = tempfile.mkstemp(suffix=ext)
     os.close(fd)
-    shutil.copy2(path, tmp_name)
+    # Copy con reintento: CIFS (NAS) da stale handles intermitentes bajo carga.
+    # copy_file_range/copy2 fallan cross-device; el reintento resuelve el stale transitorio.
+    import time as _time
+    for _attempt in range(6):
+        try:
+            shutil.copy(path, tmp_name)
+            break
+        except OSError as _e:
+            if _attempt == 5:
+                raise
+            _time.sleep(2.0 * (_attempt + 1))
     tmp = Path(tmp_name)
     try:
         meta = tags_from(info, path)

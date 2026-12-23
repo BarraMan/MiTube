@@ -64,6 +64,14 @@ async def security_middleware(request: Request, call_next):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    # Anti-mojibake: FastAPI/Starlette sirve application/json SIN charset ->
+    # el cliente/proxy puede decodificar como Latin-1 y el acento (é) se ve
+    # como 'Ã©'. Añadimos charset=utf-8 a JSON y text/* (no a octet-stream/image).
+    _ct = response.headers.get("content-type")
+    if _ct and "charset" not in _ct.lower():
+        _low = _ct.lower()
+        if "json" in _low or (_low.startswith("text/") and "event-stream" not in _low):
+            response.headers["content-type"] = _ct + "; charset=utf-8"
     if path.endswith((".html", "/")) or path == "":
         response.headers.setdefault(
             "Content-Security-Policy",
