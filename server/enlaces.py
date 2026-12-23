@@ -18,7 +18,11 @@ VARIANTES = {"video", "audio", "copia-video", "copia-audio", "caratula"}
 RUTA = "/api/tv/"
 
 _FIRMA_RE = re.compile(r"[A-Za-z0-9_-]{1,120}\.[A-Za-z0-9_-]{43}")
-_EN_RUTA_RE = re.compile(re.escape(RUTA) + r"[^\s/?]+\.[^\s/?]+")
+# Para el registro: lo que venga en la ruta de los enlaces, aunque esté incompleto, y todo lo que
+# tenga forma de enlace, aunque llegue a otra ruta o como parámetro: ahí también serviría a quien lo lea
+_OCULTAR_RE = re.compile(
+    rf"(?P<ruta>{re.escape(RUTA)})(?!enlaces(?:[\s/?]|$))[^\s/?]+"
+    r"|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?:\.|%2[Ee])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])")
 
 
 def _firmar(datos: bytes) -> str:
@@ -57,7 +61,7 @@ def sesion_abierta(sesion: int) -> bool:
 
 
 def ocultar(texto: str) -> str:
-    return _EN_RUTA_RE.sub(RUTA + "[enlace]", texto)
+    return _OCULTAR_RE.sub(lambda m: (m["ruta"] or "") + "[enlace]", texto)
 
 
 class SinEnlaces(logging.Filter):

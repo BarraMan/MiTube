@@ -223,12 +223,23 @@ def test_no_quedan_en_los_registros(srv, admin, compatible):
         tele.get(t["url"])
         tele.get(t["url"][:-20] + "/tema.mp4")
         tele.get(f"{t['caratula']}?x=1")
+        # También si llegan donde no deben: incompletos, a otra ruta o como parámetro
+        for url in (t["url"], t["caratula"]):
+            firma = url.split("/")[3]
+            datos, mac = firma.split(".")
+            for ruta in (f"/api/tv/{firma}", f"/api/tv/{datos}/tema.mp4", f"/api/tv/{datos}./tema.mp4",
+                         f"/api/tv/.{mac}/tema.mp4", f"/otra/{firma}/tema.mp4", f"/api/tracks?token={firma}",
+                         f"/api/auth/me?a=1&token={datos}%2E{mac}&b=2"):
+                assert tele.get(ruta).status_code in (401, 403, 404), ruta
     registro = srv.registro.read_text()
     assert "/api/tv/[enlace]/tema.mp4" in registro
     for url in (t["url"], t["caratula"]):
         for parte in url.split("/")[3].split("."):
             assert parte not in registro
-    assert re.search(r'"GET /api/tracks|"POST /api/tv/enlaces', registro)  # lo demás se registra igual
+    # Ni los de otras pruebas: dos enlaces solo son iguales si se piden en el mismo segundo
+    assert not re.search(r"[\w-]+(\.|%2E)[\w-]{43}(?![\w-])", registro)
+    assert '"POST /api/tv/enlaces HTTP' in registro  # lo demás se registra igual
+    assert '"GET /api/auth/me?a=1&token=[enlace]&b=2 HTTP' in registro
 
 
 def test_no_permite_listar(srv, admin):
