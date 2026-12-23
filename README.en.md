@@ -67,7 +67,7 @@ To add another animation, create its module in `static/js/visuales/` and registe
 Mobile browsers pause `<video>` when the page is hidden, but not `<audio>`. When that happens, the sound moves to an `<audio>` element at the same second, continues from track to track and returns to the video when you come back. Anything paused by the user, a call or another app is not resumed automatically.
 
 - **What plays:** if the track's audio was extracted from the video, that file. If it is a separate recording, its length or timing may differ, so the video's own audio is used: the server extracts it with FFmpeg the first time (`GET /api/stream/{id}/fondo`; answers 202 while preparing it) and stores it in `fondo/`, next to the database. That folder can be deleted. The video file is not played in `<audio>` because Chrome for Android pauses that too. Tracks that start with the screen off use the track's audio.
-- **Android:** while audio stands in for a video, the next track is prepared in a second `<audio>` before the current one ends, so the lock-screen controls are not lost in between.
+- **Android:** with the page hidden, the next track is prepared in a second `<audio>` before the current one ends, so the lock-screen controls are not lost in between.
 - **iPhone:** the system may close the installed app's audio when a track ends; the next one starts a fraction of a second before the end.
 - **Video without a picture:** if the device cannot show a video (for example, AV1 on an iPhone without a decoder), only the audio plays and a notice appears.
 

@@ -5,10 +5,10 @@
 // <audio> en el mismo segundo y al volver regresa al video. Nada de esto depende de
 // temporizadores ni de cuadros de animación, que se congelan con la página oculta.
 //
-// En Android hay un segundo <audio> que se turna con el primero mientras releva a un video.
+// En Android hay un segundo <audio> que se turna con el primero cuando la página está oculta.
 // Chrome quita los controles de la pantalla bloqueada si pasa medio segundo sin ningún
 // reproductor en la sesión: el tema anterior no se suelta hasta que suena el siguiente, que
-// ya está cargado. Sin video se usa un solo <audio>.
+// ya tiene cargado el inicio.
 import { api, fondoListo, mediaStatus, mediaUrl } from './api.js';
 import { avisarActividad, initPantalla } from './pantalla.js';
 import { esIOS, store, toast, formatTime, plural } from './ui.js';
@@ -411,11 +411,10 @@ function enlazarSiguiente() {
 
 // ---------- Android: el tema siguiente, listo antes de que termine el actual ----------
 
-// Solo mientras el <audio> releva a un video: sin video, el teléfono ya encadena los temas solo
-const usaReserva = () => state.fondo && esMovil && !esIOS && document.hidden;
+const usaReserva = () => media === audio && esMovil && !esIOS && document.hidden;
 
 function cargarSiguiente() {
-  if (!usaReserva() || media !== audio || !(audio.duration - audio.currentTime < ANTICIPO)) return;
+  if (!usaReserva() || !(audio.duration - audio.currentTime < ANTICIPO)) return;
   const t = state.queue[state.index + 1];
   if (!t) return;
   const url = new URL(mediaUrl.stream(t.id, 'audio'), location.href).href;

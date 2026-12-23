@@ -67,7 +67,7 @@ Para agregar otra animación, crea su módulo en `static/js/visuales/` y regíst
 Los navegadores móviles pausan el `<video>` al ocultarse la página, pero no el `<audio>`. Por eso, al ocultarse, el sonido pasa a un `<audio>` en el mismo segundo, sigue de un tema a otro y regresa al video al volver. Lo que pausa el usuario, una llamada u otra app no se reanuda solo.
 
 - **Qué suena:** si el audio del tema se extrajo del video, ese archivo. Si es una grabación aparte, puede durar distinto o ir desfasada; entonces se usa la pista del propio video, que el servidor separa con FFmpeg la primera vez (`GET /api/stream/{id}/fondo`; responde 202 mientras la prepara) y guarda en `fondo/`, junto a la base de datos. Esa carpeta se puede borrar. No se usa el archivo de video en el `<audio>` porque Chrome para Android también lo pausa. Los temas que empiezan con la pantalla apagada usan el audio del tema.
-- **Android:** mientras el audio releva a un video, el tema siguiente se prepara en un segundo `<audio>` antes de que termine el actual, para no perder los controles de la pantalla bloqueada entre uno y otro.
+- **Android:** con la página oculta, el tema siguiente se prepara en un segundo `<audio>` antes de que termine el actual, para no perder los controles de la pantalla bloqueada entre uno y otro.
 - **iPhone:** el sistema puede cerrar el audio de la app instalada cuando un tema termina; se cambia al siguiente una fracción de segundo antes del final.
 - **Video sin imagen:** si el dispositivo no puede mostrar un video (por ejemplo, AV1 en un iPhone sin decodificador), se escucha solo el audio y se avisa.
 
