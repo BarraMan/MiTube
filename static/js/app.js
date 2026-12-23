@@ -1,6 +1,6 @@
 // Punto de entrada: autenticación, biblioteca, filtros, búsqueda y navegación.
 import { api, ApiError } from './api.js';
-import { initPlayer, playQueue, setLibraryQueue, currentTrack } from './player.js';
+import { initPlayer, playFromLibrary, prepararApertura, setLibraryQueue, currentTrack } from './player.js';
 import { dejarTelevisor, retomarTelevisor } from './televisor.js';
 import { initAdmin, showAdmin } from './admin.js';
 import { initPwa } from './pwa.js';
@@ -104,9 +104,9 @@ async function enterApp(user) {
   $('user-name').textContent = user.username;
   $('btn-admin').classList.toggle('hidden', user.role !== 'admin');
   showView('app');
+  retomarTelevisor().then(prepararApertura);
   await refreshMeta();
   await refreshTracks();
-  retomarTelevisor();
 }
 
 // ---------- Biblioteca / filtros ----------
@@ -117,7 +117,7 @@ async function refreshMeta() {
 }
 
 function currentParams() {
-  const p = { sort: ui.sort, page: ui.page, per_page: 100 };
+  const p = { sort: ui.sort };
   if (ui.search) p.q = ui.search;
   if (ui.subId != null) {
     if (ui.filter === 'genres') p.genre_id = ui.subId;
@@ -135,13 +135,14 @@ async function refreshTracks() {
   const list = $('playlist');
   list.replaceChildren(...Array.from({ length: 6 }, () => elFrom('li', 'skeleton')));
   try {
-    const { tracks, total, page, has_next, has_prev } = await api.tracks(currentParams());
+    const params = currentParams();
+    const { tracks, total, page, has_next, has_prev } = await api.tracks({ ...params, page: ui.page, per_page: 100 });
     ui.tracks = tracks;
     ui.total = total || 0;
     ui.page = page || 1;
     ui.has_next = has_next;
     ui.has_prev = has_prev;
-    setLibraryQueue(tracks);
+    setLibraryQueue({ clave: JSON.stringify(params), pagina: tracks, total: ui.total, pedirIds: () => api.trackIds(params) });
     paintList();
     paintPagination();
   } catch (err) {
@@ -175,8 +176,7 @@ function paintSubfilter() {
 function paintList() {
   $('list-empty').classList.toggle('hidden', ui.tracks.length > 0);
   $('list-count').textContent = plural(ui.tracks.length, 'tema', 'temas');
-  const tracks = ui.tracks;
-  $('playlist').replaceChildren(...tracks.map((t, i) => trackRow(t, { onPlay: () => playQueue(tracks, i) })));
+  $('playlist').replaceChildren(...ui.tracks.map((t) => trackRow(t, { onPlay: () => playFromLibrary(t.id) })));
   markActive(currentTrack());
 }
 

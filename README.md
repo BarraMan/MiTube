@@ -65,6 +65,19 @@ El ritmo sale del audio real: el servidor calcula con FFmpeg, una sola vez por t
 
 Para agregar otra animación, crea su módulo en `static/js/visuales/` y regístralo en `index.js`.
 
+## Modos de reproducción y tema inicial
+
+A los lados de los botones de reproducción, también en pantalla completa:
+
+- **Aleatorio:** baraja lo que falta de la cola y no repite ninguno hasta agotarla. Al apagarlo se sigue el orden original desde el tema actual.
+- **Repetir:** no, toda la cola o solo este tema. Con toda la cola y aleatorio, cada vuelta se baraja de nuevo y no empieza por el tema con que terminó la anterior. Al repetir un tema, «siguiente» sí avanza.
+
+La cola es la lista abierta o toda la biblioteca con el filtro, la búsqueda y el orden elegidos, no solo la página a la vista. «Anterior» regresa por lo que de verdad se escuchó. El navegador recuerda los dos modos, y funcionan igual con la pantalla apagada y en el televisor.
+
+Al abrir MiTube queda listo, en pausa, un tema al azar de toda la biblioteca. No cuenta como reproducción ni aparece en la pantalla bloqueada hasta que se pulsa reproducir. Se omiten los temas sin archivo y los que dicen «audiolibro» o «audiobook» en el género, el título, el artista o el álbum.
+
+Las repeticiones cuentan como cualquier reproducción: una por usuario y tema cada 5 minutos.
+
 ## Con la pantalla apagada o en otra app
 
 Los navegadores móviles pausan el `<video>` al ocultarse la página, pero no el `<audio>`. Por eso, al ocultarse, el sonido pasa a un `<audio>` en el mismo segundo, sigue de un tema a otro y regresa al video al volver. Lo que pausa el usuario, una llamada u otra app no se reanuda solo.
@@ -76,7 +89,7 @@ Los navegadores móviles pausan el `<video>` al ocultarse la página, pero no el
 
 ## Transmitir al televisor
 
-El botón de transmitir aparece junto a los controles solo si el navegador encuentra dónde: **Google Cast** en Chrome (Android y computadora) y **AirPlay** en Safari (iPhone, iPad y Mac). Lo que suena sigue en el dispositivo hasta que el televisor lo tiene listo. Desde MiTube se controlan pausa, posición, volumen y cambio de tema; al dejar de transmitir, el tema queda en pausa en el mismo segundo. Con Google Cast el televisor guarda los siguientes temas que ya estén listos (hasta 20 en total) y sigue aunque el teléfono se bloquee.
+El botón de transmitir aparece junto a los controles solo si el navegador encuentra dónde: **Google Cast** en Chrome (Android y computadora) y **AirPlay** en Safari (iPhone, iPad y Mac). Lo que suena sigue en el dispositivo hasta que el televisor lo tiene listo. Desde MiTube se controlan pausa, posición, volumen y cambio de tema; al dejar de transmitir, el tema queda en pausa en el mismo segundo. Con Google Cast el televisor guarda los siguientes temas que ya estén listos (hasta 20 en total) y sigue aunque el teléfono se bloquee. Los cambios de modo o de lista también llegan a su cola; si el televisor no la informa completa, el tema se vuelve a cargar en el mismo segundo y se oye un corte breve. Con el teléfono suspendido, «repetir toda la cola» da vueltas sobre los temas que ya tiene.
 
 - **Requisitos:** HTTPS con un certificado válido y que el televisor pueda abrir la dirección de MiTube por su cuenta. Si delante hay otra capa de acceso (un inicio de sesión del proxy o del túnel), debe dejar pasar `/api/tv/`.
 - **Televisores:** los que traen Google Cast (Google TV, Android TV y algunos LG y Samsung recientes) o AirPlay (muchos LG, Samsung, Sony y Roku desde 2018 o 2019). Depende del modelo. Roku no tiene Google Cast. A un televisor sin ninguno de los dos se le puede conectar un Chromecast, un Google TV o un Apple TV.
@@ -97,9 +110,9 @@ Sin conexión se abre la interfaz con un aviso, pero no hay música: en el dispo
 Cada usuario crea sus propias listas y nadie más puede verlas, ni siquiera un administrador desde el portal.
 
 - **Agregar:** menú de tres puntos de cada tema → "Agregar a una lista…", o el botón junto a "Descargar tema actual".
-- **Guardar la cola:** botón "Guardar la cola actual" en la pestaña **Listas**.
+- **Guardar la cola:** botón "Guardar la cola actual" en la pestaña **Listas**. Si tiene más de 1,000 temas, se guardan el actual y los que siguen.
 - **Ordenar:** arrastra el asidero de cada tema (con mouse o con el dedo) o usa las flechas del teclado.
-- **Reproducir:** completa, en orden aleatorio o desde cualquier tema. Mientras suena una lista puedes explorar la biblioteca sin perder la cola.
+- **Reproducir:** completa, en aleatorio (activa ese modo) o desde cualquier tema. Mientras suena una lista puedes explorar la biblioteca sin perder la cola.
 
 - **Duplicar:** crea otra lista tuya con los mismos temas.
 
@@ -155,16 +168,18 @@ python -m pytest tests/ -v --ignore tests/test_portal.py
 ADMIN_INITIAL_PASSWORD='TuClaveSegura#2026' python -m pytest tests/test_portal.py -v
 ```
 
-Cubren: listas de reproducción y su aislamiento entre usuarios, listas compartidas e importador, análisis de ritmo, audio para la pantalla apagada, enlaces firmados y copias para el televisor, archivos de la interfaz y su versión, migración desde el esquema anterior, subidas entre sistemas de archivos, almacenamiento lento o con fallas, archivos ausentes, búsqueda con 26,000 temas, una prueba por cada defensa de seguridad, registro/login/logout, espera tras 5 intentos fallidos, 403 de admin para usuarios normales, Range Requests (206/416), Content-Disposition, escape de LIKE, intentos de inyección SQL, rechazo de subida por magic bytes y protecciones del panel admin.
+Las del orden de reproducción (`tests/cola.test.mjs`) usan Node 20 o posterior; si no está instalado, se omiten.
+
+Cubren: modos de reproducción, tema inicial al azar, listas de reproducción y su aislamiento entre usuarios, listas compartidas e importador, análisis de ritmo, audio para la pantalla apagada, enlaces firmados y copias para el televisor, archivos de la interfaz y su versión, migración desde el esquema anterior, subidas entre sistemas de archivos, almacenamiento lento o con fallas, archivos ausentes, búsqueda con 26,000 temas, una prueba por cada defensa de seguridad, registro/login/logout, espera tras 5 intentos fallidos, 403 de admin para usuarios normales, Range Requests (206/416), Content-Disposition, escape de LIKE, intentos de inyección SQL, rechazo de subida por magic bytes y protecciones del panel admin.
 
 ## Estructura
 
 ```
 media-portal/
 ├── server/            # FastAPI: main, database, security, limites, red, media_processing, listas, ritmo, fondo, enlaces, copias, estaticos, routers/
-├── static/            # index.html, css/app.css, js/ (app, player, pantalla, televisor, cast, enlaces, playlists, trackrow, admin, api, ui, pwa, visuales/), sw.js, icons/
+├── static/            # index.html, css/app.css, js/ (app, player, cola, pantalla, televisor, cast, enlaces, playlists, trackrow, admin, api, ui, pwa, visuales/), sw.js, icons/
 ├── media/             # video/, audio/, covers/ (archivos con nombre UUID)
-├── tests/             # pytest
+├── tests/             # pytest y Node
 ├── seed.py            # admin inicial
 ├── import_media.py    # importador masivo CLI
 ├── import_listas.py   # importador de las Listas de MiTube

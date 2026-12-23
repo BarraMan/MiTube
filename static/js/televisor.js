@@ -31,18 +31,17 @@ export function initTelevisor({ video, audio, ...funciones }) {
   cast.initCast({
     ...funciones,
     estado: pintar,
+    guardar,
     conectado: (medio) => {
       pintar('conectando');
       const id = medio?.media?.customData?.id;
       const previo = leer();
-      if (id === undefined || !previo?.cola.some((t) => t.id === id)) {
-        if (!funciones.cola().cola.length) pintar('libre');
-        funciones.conectado();
+      if (id === undefined || !previo?.temas?.some((t) => t.id === id)) {
+        if (!funciones.conectado()) pintar('libre');
         return;
       }
       funciones.retomar(previo, id);
-      remoto.enviados = previo.enviados;
-      remoto.tomar(medio);
+      remoto.retomar(medio, previo);
       pintar('activo');
     },
     cargado: (enlace) => {
@@ -63,9 +62,12 @@ export function initTelevisor({ video, audio, ...funciones }) {
   cast.vigilarReceptores((hay) => boton.classList.toggle('hidden', !hay && !conectado()));
 }
 
-// Con la sesión iniciada: si la página se recargó a media transmisión, vuelve a tomar el mando
-export function retomarTelevisor() {
-  if (leer()) cast.cargarSdk().catch(() => { /* el televisor sigue por su cuenta */ });
+// Con la sesión iniciada: si la página se recargó a media transmisión, vuelve a tomar el mando.
+// Espera a saber si el televisor sigue ahí
+export async function retomarTelevisor() {
+  if (!leer()) return;
+  try { await cast.cargarSdk(); } catch { return; } // el televisor sigue por su cuenta
+  for (let i = 0; i < 20 && !conectado(); i++) await new Promise((ok) => { setTimeout(ok, 250); });
 }
 
 async function tocarCast() {
@@ -99,7 +101,9 @@ function leer() {
 
 function guardar() {
   if (!conectado()) return;
-  try { sessionStorage.setItem(GUARDADO, JSON.stringify({ ...oyentes.resumen(), enviados: remoto.enviados })); } catch { /* sin espacio */ }
+  try { sessionStorage.setItem(GUARDADO, JSON.stringify({
+    ...oyentes.resumen(), enviados: remoto.enviados, lugar: remoto.lugar, repetir: remoto.repetir,
+  })); } catch { /* sin espacio */ }
 }
 
 function avisarAudio({ motivo }) {

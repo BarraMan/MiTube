@@ -6,18 +6,22 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 
 from .. import ritmo
 from ..database import execute, q, q1, sin_acentos
+from ..media_processing import reintentar, safe_media_path
 from ..security import current_user
 
 log = logging.getLogger("portal.tracks")
 router = APIRouter(prefix="/api", tags=["tracks"])
 
+# El id desempata: así las páginas y la cola completa (/tracks/ids) llevan el mismo orden
 SORTS = {
-    "title": "t.title COLLATE NOCASE ASC",
-    "artist": "ar.name COLLATE NOCASE ASC, t.title COLLATE NOCASE ASC",
-    "year": "t.year DESC, t.title COLLATE NOCASE ASC",
-    "plays": "t.play_count DESC, t.title COLLATE NOCASE ASC",
+    "title": "t.title COLLATE NOCASE ASC, t.id ASC",
+    "artist": "ar.name COLLATE NOCASE ASC, t.title COLLATE NOCASE ASC, t.id ASC",
+    "year": "t.year DESC, t.title COLLATE NOCASE ASC, t.id ASC",
+    "plays": "t.play_count DESC, t.title COLLATE NOCASE ASC, t.id ASC",
     "recent": "t.created_at DESC, t.id DESC",
 }
+MAX_LOTE = 100
+INTENTOS_AZAR = 8
 
 TRACK_SELECT = """
 SELECT t.id, t.title, t.year, t.duration_seconds, t.play_count, t.created_at,
@@ -46,47 +50,48 @@ def _track_dict(r) -> dict:
     }
 
 
+class Filtros:
+    """Lo que se ve en la biblioteca: filtros, búsqueda y orden."""
+
+    def __init__(
+        self,
+        genre_id: int | None = Query(None, ge=1),
+        artist_id: int | None = Query(None, ge=1),
+        album_id: int | None = Query(None, ge=1),
+        q_text: str | None = Query(None, alias="q", max_length=100),
+        sort: str = Query("recent"),
+    ) -> None:
+        if sort not in SORTS:
+            raise HTTPException(400, "Orden no válido.")
+        self.order = SORTS[sort]
+        where, params = [], []
+        if genre_id:
+            where.append("t.genre_id = ?"); params.append(genre_id)
+        if artist_id:
+            where.append("t.artist_id = ?"); params.append(artist_id)
+        if album_id:
+            where.append("t.album_id = ?"); params.append(album_id)
+        if q_text and q_text.strip():
+            # Texto literal sin acentos ni mayúsculas; artistas y álbumes se evalúan una vez cada uno
+            where.append("""(instr(sin_acentos(t.title), ?) > 0
+                            OR t.artist_id IN (SELECT id FROM artists WHERE instr(sin_acentos(name), ?) > 0)
+                            OR t.album_id IN (SELECT id FROM albums WHERE instr(sin_acentos(title), ?) > 0))""")
+            params += [sin_acentos(q_text.strip())] * 3
+        self.where = " WHERE " + " AND ".join(where) if where else ""
+        self.params = tuple(params)
+
+
 @router.get("/tracks")
 def list_tracks(
     user=Depends(current_user),
-    genre_id: int | None = Query(None, ge=1),
-    artist_id: int | None = Query(None, ge=1),
-    album_id: int | None = Query(None, ge=1),
-    q_text: str | None = Query(None, alias="q", max_length=100),
-    sort: str = Query("recent"),
+    f: Filtros = Depends(),
     page: int = Query(1, ge=1, le=1_000_000),
     per_page: int = Query(100, ge=1, le=200),
 ):
-    order = SORTS.get(sort)
-    if order is None:
-        raise HTTPException(400, "Orden no válido.")
-    where, params = [], []
-    if genre_id:
-        where.append("t.genre_id = ?"); params.append(genre_id)
-    if artist_id:
-        where.append("t.artist_id = ?"); params.append(artist_id)
-    if album_id:
-        where.append("t.album_id = ?"); params.append(album_id)
-    if q_text and q_text.strip():
-        # Texto literal sin acentos ni mayúsculas; artistas y álbumes se evalúan una vez cada uno
-        where.append("""(instr(sin_acentos(t.title), ?) > 0
-                        OR t.artist_id IN (SELECT id FROM artists WHERE instr(sin_acentos(name), ?) > 0)
-                        OR t.album_id IN (SELECT id FROM albums WHERE instr(sin_acentos(title), ?) > 0))""")
-        params += [sin_acentos(q_text.strip())] * 3
-    sql = TRACK_SELECT + (" WHERE " + " AND ".join(where) if where else "")
     # Conteo total (mismos filtros, sin la paginación) para la navegación
-    count_sql = (
-        "SELECT COUNT(*) AS n FROM tracks t "
-        "JOIN artists ar ON ar.id = t.artist_id "
-        "LEFT JOIN albums al ON al.id = t.album_id "
-        "LEFT JOIN genres g ON g.id = t.genre_id"
-    )
-    if where:
-        count_sql += " WHERE " + " AND ".join(where)
-    total = q1(count_sql, tuple(params))["n"]
-    sql += f" ORDER BY {order} LIMIT ? OFFSET ?"
-    params += [per_page, (page - 1) * per_page]
-    rows = q(sql, tuple(params))
+    total = q1("SELECT COUNT(*) AS n FROM tracks t JOIN artists ar ON ar.id = t.artist_id" + f.where, f.params)["n"]
+    rows = q(f"{TRACK_SELECT}{f.where} ORDER BY {f.order} LIMIT ? OFFSET ?",
+             (*f.params, per_page, (page - 1) * per_page))
     total_pages = (total + per_page - 1) // per_page if total else 0
     return {
         "tracks": [_track_dict(r) for r in rows],
@@ -97,6 +102,50 @@ def list_tracks(
         "has_next": page < total_pages,
         "has_prev": page > 1,
     }
+
+
+@router.get("/tracks/ids")
+def list_ids(user=Depends(current_user), f: Filtros = Depends()):
+    """La cola completa: los ids de todas las páginas, en el orden de la lista."""
+    return {"ids": [r["id"] for r in q(
+        f"SELECT t.id FROM tracks t JOIN artists ar ON ar.id = t.artist_id{f.where} ORDER BY {f.order}", f.params)]}
+
+
+@router.get("/tracks/lote")
+def get_batch(user=Depends(current_user), ids: str = Query(max_length=2000, pattern=r"^[0-9]{1,18}(,[0-9]{1,18})*$")):
+    """Datos de varios temas (ids separados por comas). Los que ya no existen se omiten."""
+    pedidos = list(dict.fromkeys(int(i) for i in ids.split(",")))
+    if len(pedidos) > MAX_LOTE:
+        raise HTTPException(400, f"Se admiten {MAX_LOTE} temas por petición.")
+    marcas = ",".join("?" * len(pedidos))
+    temas = {r["id"]: _track_dict(r) for r in q(f"{TRACK_SELECT} WHERE t.id IN ({marcas})", tuple(pedidos))}
+    return {"tracks": [temas[i] for i in pedidos if i in temas]}
+
+
+@router.get("/tracks/azar")
+def get_random(user=Depends(current_user)):
+    """Un tema al azar de toda la biblioteca, con sus archivos en su lugar. Deja fuera los
+    audiolibros reconocibles por su género, álbum, artista o título. 204: no hay ninguno."""
+    libro = " OR ".join(f"instr(sin_acentos({c}), '{p}') > 0"
+                        for c in ("g.name", "al.title", "ar.name", "t.title") for p in ("audiolibro", "audiobook"))
+    candidatos = q(f"""SELECT t.id, t.audio_path, t.video_path FROM tracks t JOIN artists ar ON ar.id = t.artist_id
+                       LEFT JOIN albums al ON al.id = t.album_id LEFT JOIN genres g ON g.id = t.genre_id
+                       WHERE NOT ({libro}) ORDER BY RANDOM() LIMIT {INTENTOS_AZAR}""")
+    try:
+        elegido = next((r["id"] for r in candidatos if _completo(r)), None)
+    except OSError:
+        log.exception("El almacenamiento no respondió al elegir un tema al azar")
+        elegido = None
+    tema = q1(TRACK_SELECT + " WHERE t.id = ?", (elegido,))
+    return _track_dict(tema) if tema else Response(status_code=204)
+
+
+def _completo(r) -> bool:
+    try:
+        rutas = [safe_media_path(rel) for rel in (r["audio_path"], r["video_path"]) if rel]
+    except ValueError:
+        return False
+    return bool(rutas) and all(reintentar(ruta.is_file) for ruta in rutas)
 
 
 @router.get("/tracks/{track_id}")

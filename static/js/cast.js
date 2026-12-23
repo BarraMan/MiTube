@@ -8,7 +8,7 @@ import { esperarEnlaces, pedirEnlaces } from './enlaces.js';
 
 const SDK = 'https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1';
 const RECEPTOR = 'CC1AD845';
-const COLA = 20;            // temas que se dejan en el televisor
+export const COLA = 20;            // temas que se dejan en el televisor
 const REVISAR_COLA = 10000;
 const RELOJ = 500;
 
@@ -29,12 +29,16 @@ class Remoto extends EventTarget {
   playbackRate = 1;
   readyState = 4;
   id = null;                // tema que muestra el televisor
-  enviados = [];            // los que tiene en su cola, en orden
+  enviados = [];            // los ids de su cola, en orden; puede repetir temas
+  lugar = 0;                // en cuál va
   #segundo = 0;             // cuando no hay nada cargado o hay un salto en camino
   #saltando = false;
   #duracion = 0;
   #turno = null;            // cambia con cada carga: las respuestas de una anterior se ignoran
   #volumen = 0;
+  #repetir = 'no';
+  #pedido = null;           // último ajuste de la cola que falta aplicar
+  #ajustando = false;
 
   get currentTime() { return medio && !this.#saltando ? medio.getEstimatedTime() : this.#segundo; }
 
@@ -75,7 +79,7 @@ class Remoto extends EventTarget {
 
   // Lleva un tema al televisor, y con él los siguientes que ya estén listos. `segundo` y
   // `sonar` son funciones: mientras se prepara la copia puede cambiar cualquiera de los dos
-  async abrir(cola, modo, { segundo = () => this.#segundo, sonar = () => !this.paused, inicio = 0, reintento = false } = {}) {
+  async abrir(cola, modo, { segundo = () => this.#segundo, sonar = () => !this.paused, inicio = 0, repetir = 'no', reintento = false } = {}) {
     const turno = this.#turno = {};
     const [tema] = cola;
     if (medio?.playerState === 'PLAYING') medio.pause(null, () => {}, () => {}); // el anterior no sigue mientras tanto
@@ -92,16 +96,18 @@ class Remoto extends EventTarget {
       if (!temas) return;
       if (temas[0].estado !== 'listo') throw Object.assign(new Error('sin copia'), { motivo: temas[0].estado });
       oyentes.estado('conectando');
-      const listos = seguidos(temas, cola);
+      const listos = seguidos(temas, cola.slice(0, COLA));
       const peticion = new chrome.cast.media.LoadRequest(listos[0].media);
       peticion.autoplay = sonar();
       peticion.currentTime = segundo() || 0;
       peticion.queueData = new chrome.cast.media.QueueData(
-        undefined, 'MiTube', undefined, chrome.cast.media.RepeatMode.OFF, listos, 0, peticion.currentTime);
+        undefined, 'MiTube', undefined, repeticion(repetir), listos, 0, peticion.currentTime);
       await sesion.loadMedia(peticion);
       if (!vigente()) return;
       this.paused = !sonar();
       this.enviados = listos.map((i) => i.media.customData.id);
+      this.lugar = 0;
+      this.#repetir = repetir;
       this.tomar(sesion.getMediaSession());
       if (medio && this.paused === peticion.autoplay) this[this.paused ? 'pause' : 'play'](); // cambió en el camino
       oyentes.cargado(temas[0]);
@@ -109,7 +115,7 @@ class Remoto extends EventTarget {
       if (!vigente()) return;
       this.#turno = null;
       if (!reintento && !err.motivo && !err.status) { // un tropiezo de la red o un enlace vencido
-        this.abrir(cola, modo, { segundo, sonar, inicio, reintento: true });
+        this.abrir(cola, modo, { segundo, sonar, inicio, repetir, reintento: true });
         return;
       }
       this.fallar(err);
@@ -150,8 +156,9 @@ class Remoto extends EventTarget {
     if (!this.#saltando) this.#segundo = m.getEstimatedTime();
     const id = m.media?.customData?.id;
     if (id !== undefined && id !== this.id) {
-      const antes = this.enviados.indexOf(this.id);
-      const previsto = this.enviados.indexOf(id) < antes ? null : this.enviados[antes + 1];
+      const adelante = this.enviados.indexOf(id, this.lugar + 1);
+      const previsto = adelante < 0 ? null : this.enviados[this.lugar + 1];
+      this.lugar = adelante < 0 ? Math.max(0, this.enviados.indexOf(id)) : adelante;
       this.id = id;
       this.paused = m.playerState === PAUSED;
       oyentes.avance(id, previsto);
@@ -165,19 +172,73 @@ class Remoto extends EventTarget {
     }
   }
 
-  // Agrega al final de la cola del televisor los temas que se van terminando de preparar
-  async completar(cola, modo) {
-    const m = medio;
-    const enviados = this.enviados;
-    const faltan = cola.slice(0, COLA);
-    const tiene = enviados.slice(enviados.indexOf(this.id));
-    // Si la cola cambió, el siguiente correcto se carga al terminar el actual (oyentes.avance)
-    if (!m || faltan[0]?.id !== this.id || tiene.length >= faltan.length || tiene.some((id, i) => id !== faltan[i].id)) return;
-    const temas = await pedirEnlaces(faltan, modo);
-    const nuevos = seguidos(temas, faltan).slice(tiene.length);
-    if (m !== medio || enviados !== this.enviados || !nuevos.length) return;
-    m.queueInsertItems(new chrome.cast.media.QueueInsertItemsRequest(nuevos),
-      () => enviados.push(...nuevos.map((i) => i.media.customData.id)), () => { /* se intenta de nuevo en la próxima vuelta */ });
+  // Deja la cola y la repetición del televisor como las de aquí: quita lo que ya no sigue y
+  // agrega lo que falta, conforme se termina de preparar. No interrumpe lo que suena
+  async ajustar(cola, modo, repetir, yaMismo = false) {
+    this.#pedido = { cola: cola.slice(0, COLA), modo, repetir, yaMismo: yaMismo || this.#pedido?.yaMismo };
+    if (this.#ajustando) return;
+    this.#ajustando = true;
+    try {
+      while (this.#pedido) {
+        const pedido = this.#pedido;
+        this.#pedido = null;
+        await this.#ajustar(medio, pedido);
+      }
+    } catch { /* sin conexión o cambió el tema: en la próxima vuelta */ } finally { this.#ajustando = false; }
+  }
+
+  async #ajustar(m, { cola, modo, repetir, yaMismo }) {
+    const id = this.id;
+    if (!m || cola[0]?.id !== id) return;
+    const vigente = () => m === medio && this.id === id;
+    if (repetir !== this.#repetir) {
+      await orden((bien, mal) => m.queueSetRepeatMode(repeticion(repetir), bien, mal));
+      this.#repetir = repetir;
+    }
+    const tiene = this.enviados.slice(this.lugar);
+    const distinto = tiene.findIndex((x, i) => x !== cola[i]?.id);
+    const iguales = distinto < 0 ? tiene.length : distinto;
+    if (iguales < tiene.length) {
+      const actual = m.items?.findIndex((i) => i.itemId === m.currentItemId) ?? -1;
+      const siguen = actual < 0 ? [] : m.items.slice(actual + 1);
+      if (siguen.length !== tiene.length - 1) {
+        // El televisor no dio su cola completa: se le envía otra vez en el mismo segundo o, si no
+        // se cambió de modo, se corrige al terminar el tema (oyentes.avance)
+        if (yaMismo && vigente()) oyentes.recargar(this.currentTime);
+        return;
+      }
+      for (const item of siguen.slice(iguales - 1).reverse()) {
+        await orden((bien, mal) => m.queueRemoveItem(item.itemId, bien, mal));
+        if (!vigente()) return;
+        this.enviados.pop();
+      }
+      oyentes.guardar();
+    }
+    if (iguales >= cola.length) return;
+    const nuevos = seguidos(await pedirEnlaces(cola, modo), cola).slice(iguales);
+    if (!vigente() || !nuevos.length) return;
+    await orden((bien, mal) => m.queueInsertItems(new chrome.cast.media.QueueInsertItemsRequest(nuevos), bien, mal));
+    if (m !== medio) return;
+    this.enviados.push(...nuevos.map((i) => i.media.customData.id));
+    oyentes.guardar();
+  }
+
+  // La página se recargó a media transmisión
+  retomar(m, { enviados, lugar, repetir }) {
+    const id = m.media.customData.id;
+    this.enviados = enviados;
+    this.lugar = Math.max(0, enviados.indexOf(id, lugar), enviados.indexOf(id));
+    this.#repetir = repetir;
+    this.tomar(m);
+  }
+
+  // El modo que el televisor tiene puesto
+  get repetir() { return this.#repetir; }
+
+  // Alguien ya está reproduciendo algo en el televisor
+  ocupado() {
+    const m = sesion?.getMediaSession();
+    return !!m && m.playerState !== chrome.cast.media.PlayerState.IDLE;
   }
 
   soltar() {
@@ -185,17 +246,26 @@ class Remoto extends EventTarget {
     this.#turno = medio = null;
     this.paused = true;
     this.enviados = [];
+    this.lugar = 0;
     return this.#segundo;
   }
 }
 
 export const remoto = new Remoto();
 
+const orden = (pedir) => new Promise(pedir);
+
+function repeticion(modo) {
+  const { OFF, ALL, SINGLE } = chrome.cast.media.RepeatMode;
+  return { no: OFF, todo: ALL, uno: SINGLE }[modo];
+}
+
 // Los primeros temas listos sin saltarse ninguno, como los espera el receptor
 function seguidos(temas, cola) {
-  const fin = temas.findIndex((t) => t.estado !== 'listo');
-  return temas.slice(0, fin < 0 ? undefined : fin).map((enlace) => {
-    const tema = cola.find((t) => t.id === enlace.id);
+  const enlaces = new Map(temas.map((t) => [t.id, t]));
+  const fin = cola.findIndex((t) => enlaces.get(t.id)?.estado !== 'listo');
+  return cola.slice(0, fin < 0 ? undefined : fin).map((tema) => {
+    const enlace = enlaces.get(tema.id);
     const medios = chrome.cast.media;
     const info = new medios.MediaInfo(new URL(enlace.url, location.href).href, enlace.mime);
     info.streamType = medios.StreamType.BUFFERED;
@@ -237,8 +307,8 @@ function preparar() {
     if (!medio) return;
     if (!remoto.paused) remoto.avisar('timeupdate');
     if ((vueltas += RELOJ) % REVISAR_COLA === 0) {
-      const { cola, modo } = oyentes.cola();
-      remoto.completar(cola, modo).catch(() => { /* sin conexión: en la próxima vuelta */ });
+      const { cola, modo, repetir } = oyentes.cola();
+      remoto.ajustar(cola, modo, repetir);
     }
   }, RELOJ);
 }

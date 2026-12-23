@@ -1,12 +1,13 @@
 // Listas de reproducción: las del usuario y las de MiTube (compartidas, que solo modifica un
 // administrador). Índice, detalle, orden y diálogos.
 import { api, ApiError } from './api.js';
-import { currentTrack, getQueue, playQueue, syncQueue } from './player.js';
+import { currentTrack, desdeActual, getQueue, playList, setShuffle, syncQueue } from './player.js';
 import { markActive, trackRow } from './trackrow.js';
 import { elFrom, formatTotal, plural, svgIcon, toast } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
 const PLAY = 'M8 5v14l11-7z';
+const MAX_TEMAS = 1000;  // por lista (server/listas.py)
 
 let detail = null;      // lista abierta (con sus temas) o null en el índice
 let lists = null;       // { own, shared }
@@ -96,19 +97,21 @@ async function createEmpty(name) {
 }
 
 function saveQueue() {
-  const ids = getQueue().map((t) => t.id);
+  const cola = getQueue();
+  const ids = cola.length > MAX_TEMAS ? desdeActual(MAX_TEMAS) : [...cola];
   if (!ids.length) { toast('La cola está vacía.', true); return; }
   askName('Guardar la cola actual', '', 'Guardar', async (name) => {
     const res = await api.playlists.create({ name, track_ids: ids });
     toast(`Lista “${res.name}” creada con ${plural(res.added, 'tema', 'temas')}.`);
     await openPlaylist(res);
-  }, `Se guardarán ${plural(ids.length, 'tema', 'temas')} en su orden actual.`);
+  }, ids.length < cola.length ? `Una lista admite ${plural(MAX_TEMAS, 'tema', 'temas')}: se guardarán el actual y los que siguen.`
+    : `Se guardarán ${plural(ids.length, 'tema', 'temas')} en el orden de la cola.`);
 }
 
 async function playFromIndex(item) {
   try {
     const p = await load(item);
-    if (p.tracks.length) playQueue(p.tracks, 0, sourceOf(p));
+    playList(sourceOf(p), p.tracks);
   } catch (err) { toast(errMsg(err, 'No se pudo abrir la lista.'), true); }
 }
 
@@ -129,15 +132,6 @@ async function openPlaylist(item) {
   }
 }
 
-function shuffled(tracks) {
-  const a = [...tracks];
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [a[i], a[j]] = [a[j], a[i]];
-  }
-  return a;
-}
-
 function paintDetail() {
   const p = detail;
   const back = button('btn-ghost list-back', '← Listas', showPlaylists);
@@ -145,8 +139,8 @@ function paintDetail() {
   const count = elFrom('p', 'muted small', summary(p.tracks.length, p.tracks.reduce((s, t) => s + (t.duration || 0), 0)));
   const desc = elFrom('p', 'list-detail-desc', p.description || '');
   const tools = elFrom('div', 'lists-tools');
-  const play = button('btn-primary', 'Reproducir', () => playQueue(p.tracks, 0, sourceOf(p)), PLAY);
-  const shuffle = button('btn-ghost', 'Aleatorio', () => playQueue(shuffled(p.tracks), 0, sourceOf(p), true));
+  const play = button('btn-primary', 'Reproducir', () => playList(sourceOf(p), p.tracks), PLAY);
+  const shuffle = button('btn-ghost', 'Aleatorio', () => { setShuffle(true); playList(sourceOf(p), p.tracks); });
   const copy = button('btn-ghost', p.shared ? 'Copiar a mis listas' : 'Duplicar', () => copyList(p, copy));
   play.disabled = shuffle.disabled = !p.tracks.length;
   tools.append(play, shuffle, copy);
@@ -170,7 +164,7 @@ function paintDetail() {
   const ul = elFrom('ul', 'playlist');
   p.tracks.forEach((t) => {
     const li = trackRow(t, {
-      onPlay: () => playQueue(p.tracks, p.tracks.indexOf(t), sourceOf(p)),
+      onPlay: () => playList(sourceOf(p), p.tracks, t.id),
       extra: !editable(p) ? [] : [{ label: 'Quitar de esta lista', onClick: () => removeTrack(p, t) }],
     });
     if (editable(p)) {

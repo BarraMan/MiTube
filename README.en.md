@@ -65,6 +65,19 @@ The rhythm comes from the real audio: once per track and at low priority, the se
 
 To add another animation, create its module in `static/js/visuales/` and register it in `index.js`.
 
+## Playback modes and opening track
+
+On either side of the playback buttons, in fullscreen too:
+
+- **Shuffle (Aleatorio):** shuffles what is left of the queue and repeats nothing until it runs out. Turning it off resumes the original order from the current track.
+- **Repeat (Repetir):** off, the whole queue or this track only. With the whole queue and shuffle, every round is shuffled again and does not start with the track that closed the previous one. While repeating a track, "next" still moves on.
+
+The queue is the open playlist or the whole library with the chosen filter, search and order, not just the visible page. "Previous" goes back through what was actually played. The browser remembers both modes, and they work the same with the screen off and on the TV.
+
+When MiTube opens, a random track from the whole library is ready and paused. It does not count as a play or show on the lock screen until you press play. Tracks without a file are skipped, and so are those with "audiolibro" or "audiobook" in their genre, title, artist or album.
+
+Repeats count like any other play: one per user and track every 5 minutes.
+
 ## With the screen off or in another app
 
 Mobile browsers pause `<video>` when the page is hidden, but not `<audio>`. When that happens, the sound moves to an `<audio>` element at the same second, continues from track to track and returns to the video when you come back. Anything paused by the user, a call or another app is not resumed automatically.
@@ -76,7 +89,7 @@ Mobile browsers pause `<video>` when the page is hidden, but not `<audio>`. When
 
 ## Cast to a TV
 
-The cast button appears next to the controls only if the browser finds a target: **Google Cast** in Chrome (Android and desktop) and **AirPlay** in Safari (iPhone, iPad and Mac). Whatever is playing continues on the device until the TV has it ready. MiTube controls pause, position, volume and track changes; when casting stops, the track stays paused at the same second. With Google Cast, the TV holds the next tracks that are already prepared (up to 20 in total) and keeps going even if the phone locks.
+The cast button appears next to the controls only if the browser finds a target: **Google Cast** in Chrome (Android and desktop) and **AirPlay** in Safari (iPhone, iPad and Mac). Whatever is playing continues on the device until the TV has it ready. MiTube controls pause, position, volume and track changes; when casting stops, the track stays paused at the same second. With Google Cast, the TV holds the next tracks that are already prepared (up to 20 in total) and keeps going even if the phone locks. Mode and playlist changes reach its queue too; if the TV does not report the full queue, the track reloads at the same second with a brief gap. While the phone is suspended, repeating the whole queue loops over the tracks the TV already has.
 
 - **Requirements:** HTTPS with a valid certificate, and a TV that can open MiTube's address by itself. If another access layer sits in front (a proxy or tunnel login), it must let `/api/tv/` through.
 - **TVs:** those with Google Cast (Google TV, Android TV and some recent LG and Samsung models) or AirPlay (many LG, Samsung, Sony and Roku models since 2018 or 2019). It depends on the model. Roku has no Google Cast. A TV with neither can use a Chromecast, a Google TV device or an Apple TV.
@@ -97,9 +110,9 @@ Offline, the interface opens with a notice but there is no music: only interface
 Each user creates their own playlists and nobody else can see them, not even an administrator through the portal.
 
 - **Add:** three-dot menu on any track → "Agregar a una lista…", or the button next to "Descargar tema actual".
-- **Save the queue:** "Guardar la cola actual" button in the **Listas** tab.
+- **Save the queue:** "Guardar la cola actual" button in the **Listas** tab. If it has more than 1,000 tracks, the current one and those that follow are saved.
 - **Reorder:** drag a track's handle (mouse or touch) or use the arrow keys.
-- **Play:** in order, shuffled, or from any track. While a playlist is playing you can browse the library without losing the queue.
+- **Play:** in order, shuffled (turns that mode on), or from any track. While a playlist is playing you can browse the library without losing the queue.
 
 - **Duplicate:** creates another playlist of yours with the same tracks.
 
@@ -155,16 +168,18 @@ python -m pytest tests/ -v --ignore tests/test_portal.py
 ADMIN_INITIAL_PASSWORD='YourSecureKey#2026' python -m pytest tests/test_portal.py -v
 ```
 
-Coverage: playlists and their isolation between users, shared playlists and their importer, rhythm analysis, screen-off audio, signed links and TV copies, interface files and their versioning, migration from the previous schema, cross-filesystem uploads, slow or failing storage, missing files, search over 26,000 tracks, one test per security defense, register/login/logout, enforced wait after 5 failed attempts, 403 admin endpoints for regular users, Range Requests (206/416), Content-Disposition, LIKE escaping, SQL-injection attempts, magic-byte upload rejection, and admin-panel protections.
+The playback-order tests (`tests/cola.test.mjs`) use Node 20 or later; they are skipped if it is not installed.
+
+Coverage: playback modes, random opening track, playlists and their isolation between users, shared playlists and their importer, rhythm analysis, screen-off audio, signed links and TV copies, interface files and their versioning, migration from the previous schema, cross-filesystem uploads, slow or failing storage, missing files, search over 26,000 tracks, one test per security defense, register/login/logout, enforced wait after 5 failed attempts, 403 admin endpoints for regular users, Range Requests (206/416), Content-Disposition, LIKE escaping, SQL-injection attempts, magic-byte upload rejection, and admin-panel protections.
 
 ## Structure
 
 ```
 media-portal/
 ├── server/            # FastAPI: main, database, security, limites, red, media_processing, listas, ritmo, fondo, enlaces, copias, estaticos, routers/
-├── static/            # index.html, css/app.css, js/ (app, player, pantalla, televisor, cast, enlaces, playlists, trackrow, admin, api, ui, pwa, visuales/), sw.js, icons/
+├── static/            # index.html, css/app.css, js/ (app, player, cola, pantalla, televisor, cast, enlaces, playlists, trackrow, admin, api, ui, pwa, visuales/), sw.js, icons/
 ├── media/             # video/, audio/, covers/ (UUID-named files)
-├── tests/             # pytest
+├── tests/             # pytest and Node
 ├── seed.py            # initial admin
 ├── import_media.py    # bulk import CLI
 ├── import_listas.py   # MiTube playlists importer

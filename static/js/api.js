@@ -70,7 +70,9 @@ export const api = {
   me: () => request('/api/auth/me'),
   changePassword: (d) => request('/api/auth/change-password', { method: 'POST', body: d }),
   tracks: (params) => request(`/api/tracks?${new URLSearchParams(params)}`),
-  track: (id) => request(`/api/tracks/${id}`),
+  trackIds: async (params) => (await request(`/api/tracks/ids?${new URLSearchParams(params)}`)).ids,
+  trackBatch: async (ids) => (await request(`/api/tracks/lote?ids=${ids}`)).tracks,
+  randomTrack: () => request('/api/tracks/azar'), // null si no hay ninguno disponible
   meta: () => request('/api/meta'),
   registerPlay: (id) => request(`/api/tracks/${id}/play`, { method: 'POST' }),
   // Enlaces para el televisor; con la lista vacía se deja de preparar lo pendiente
